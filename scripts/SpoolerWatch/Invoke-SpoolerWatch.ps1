@@ -69,6 +69,8 @@
     ./Invoke-SpoolerWatch.ps1 -Json                 # machine-readable result on stdout
     ./Invoke-SpoolerWatch.ps1 -NoRollback           # on failure keep all changes for debugging
 #>
+[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', '',
+    Justification = 'Script parameters are read inside the functions and task script blocks, which the rule does not follow.')]
 [CmdletBinding(SupportsShouldProcess)]
 param(
     [switch]$PreflightOnly,
