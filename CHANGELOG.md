@@ -1,9 +1,34 @@
 # Changelog
 
 All notable changes, per script. Versions follow [Semantic Versioning](https://semver.org/);
-a script's version is `$script:Version` at the top of the script.
+a script's version is `$script:Version` at the top of the script, the module's version is
+`ModuleVersion` in its manifest.
+
+## PCWatch.Core
+
+### 1.0.0 - 2026-12-03
+
+- New shared module for all scripts: engine (state bitmask, Preflight -> Prepare ->
+  Execute -> Post, commit or rollback, exit codes 10/20/30/40 +5), report, transcript,
+  JSONL status lines and `last.json`, event log (1001/1002/1003), notifications,
+  housekeeping and the scheduled-task installer/uninstaller with folder lockdown.
+- The engine takes the script's state enum as `-StateType` and computes with `[long]` masks,
+  so it works with Int32 and Int64 enums without knowing them.
+- New: `findings` (reported, not repaired) next to `repairs`; notified only when they change.
+- The installer copies the module next to the installed script, so every installed script
+  has its own copy.
+- CI also checks ASCII-only sources and the module manifest.
 
 ## SpoolerWatch
+
+### 1.1.0 - 2026-12-03
+
+- Uses PCWatch.Core; the script now only holds its states, checks and tasks. Behaviour,
+  states, exit codes and event IDs are unchanged.
+- Default data folder is now `%ProgramData%\PCWatch\SpoolerWatch` (was
+  `%ProgramData%\SpoolerWatch`). `-Install` re-registers the task with the new folder; the
+  old folder can be deleted.
+- Status lines have two new fields: `script` and `findings`.
 
 ### 1.0.0 - 2026-12-03
 

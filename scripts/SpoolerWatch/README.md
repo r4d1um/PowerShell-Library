@@ -49,7 +49,10 @@ push message to your phone (for example via [ntfy](https://ntfy.sh)).
 
 ## Quick start
 
-On the PC, open **PowerShell as administrator** in the folder with the script:
+SpoolerWatch needs the shared module [PCWatch.Core](../../modules/PCWatch.Core/). Copy the
+repository's `scripts\SpoolerWatch` and `modules\PCWatch.Core` folders to the PC, keeping that
+layout (or simply the whole repository). On the PC, open **PowerShell as administrator** in
+the `scripts\SpoolerWatch` folder:
 
 ```powershell
 # 1. Diagnose only - changes nothing
@@ -58,15 +61,15 @@ On the PC, open **PowerShell as administrator** in the folder with the script:
 # 2. Show which repairs would run - changes nothing
 .\Invoke-SpoolerWatch.ps1 -WhatIf
 
-# 3. Install: copies the script to C:\ProgramData\SpoolerWatch and runs it every 10 minutes
+# 3. Install: copies script + module to C:\ProgramData\PCWatch\SpoolerWatch, runs it every 10 minutes
 .\Invoke-SpoolerWatch.ps1 -Install
 
 #    ... or with a push message to your phone on repairs and failures
 .\Invoke-SpoolerWatch.ps1 -Install -NotifyUrl 'https://ntfy.sh/<your-secret-topic>'
 ```
 
-If PowerShell refuses to run the downloaded file, unblock it once:
-`Unblock-File .\Invoke-SpoolerWatch.ps1`. The scheduled task itself runs with
+If PowerShell refuses to run the downloaded files, unblock them once:
+`Get-ChildItem -Recurse ..\.. -Include *.ps1, *.psm1, *.psd1 | Unblock-File`. The scheduled task itself runs with
 `-ExecutionPolicy Bypass`, so the system's execution policy is not changed.
 
 `-Install` ends with a first test run of the task; a `[WARN] TaskRunsCleanly` there means the
@@ -118,14 +121,14 @@ Rules the script sticks to:
 | `-WhatIf` | | Run Preflight, show which tasks would run, change nothing. |
 | `-Json` | | No coloured report; one JSON object on stdout (`step`, `exitCode`, `mask`, `states`, `errors`, `rollback`). No transcript. |
 | `-NoRollback` | | On failure keep every change (for debugging). |
-| `-Install` | | Copy the script to `-DataDir`, register the event source and the scheduled task, then do a test run. |
+| `-Install` | | Copy the script and PCWatch.Core to `-DataDir`, register the event source and the scheduled task, then do a test run. |
 | `-Uninstall` | | Remove the scheduled task (logs and quarantine stay). |
 | `-IntervalMinutes` | `10` | Install only: how often the task runs (1-1440). |
 | `-MaxJobAgeMinutes` | `60` | Jobs and spool files older than this are stuck (5-10080). |
 | `-ErrorGraceMinutes` | `5` | Jobs in *Error*/*Deleting*/*Blocked* are stuck after this (1-1440). |
 | `-KeepDays` | `30` | Logs and quarantine folders older than this are deleted (1-365). |
 | `-NotifyUrl` | *(empty)* | URL that receives an HTTP POST on repairs and on changes between OK and failed. |
-| `-DataDir` | `%ProgramData%\SpoolerWatch` | Installed script, logs, status, quarantine. |
+| `-DataDir` | `%ProgramData%\PCWatch\SpoolerWatch` | Installed script and module, logs, status, quarantine. |
 
 The monitor parameters given together with `-Install` (`-MaxJobAgeMinutes`,
 `-ErrorGraceMinutes`, `-KeepDays`, `-NotifyUrl`, `-DataDir`) are stored in the scheduled task.
@@ -190,13 +193,14 @@ A fully healthy monitor run ends with mask `0x7FFFF`. Decode any mask with
 
 ## Files and folders
 
-Everything lives in `-DataDir` (default `C:\ProgramData\SpoolerWatch`):
+Everything lives in `-DataDir` (default `C:\ProgramData\PCWatch\SpoolerWatch`):
 
 | Path | Content |
 |---|---|
 | `Invoke-SpoolerWatch.ps1` | The installed copy the scheduled task runs. |
+| `modules\PCWatch.Core\` | The copy of the shared module this installed script loads. |
 | `logs\<yyyy-MM-dd>.log` | Transcript of every run of that day (the coloured report as text). |
-| `logs\status-<yyyy-MM-dd>.jsonl` | One JSON line per run: `timeUtc`, `host`, `version`, `exitCode`, `step`, `mask`, `states`, `repairs`, `error`. |
+| `logs\status-<yyyy-MM-dd>.jsonl` | One JSON line per run: `timeUtc`, `host`, `script`, `version`, `exitCode`, `step`, `mask`, `states`, `repairs`, `findings` (always empty here), `error`. |
 | `last.json` | The latest status line (written to a temp file, then renamed). Used to send failure messages only when the result changes. |
 | `quarantine\<yyyyMMdd-HHmmss>\` | Spool files removed from the queue in that run (UTC time). |
 
@@ -237,21 +241,24 @@ Through any remote shell (e.g. a remote desktop session or `Enter-PSSession`):
 
 ```powershell
 # Last result
-Get-Content C:\ProgramData\SpoolerWatch\last.json | ConvertFrom-Json
+Get-Content C:\ProgramData\PCWatch\SpoolerWatch\last.json | ConvertFrom-Json
 
 # Task state and last result code
 Get-ScheduledTaskInfo -TaskName SpoolerWatch
 
 # Diagnosis right now, without changing anything
-& C:\ProgramData\SpoolerWatch\Invoke-SpoolerWatch.ps1 -PreflightOnly
+& C:\ProgramData\PCWatch\SpoolerWatch\Invoke-SpoolerWatch.ps1 -PreflightOnly
 ```
 
 ## Updating and uninstalling
 
+- **From 1.0.0:** 1.1.0 keeps its files in `C:\ProgramData\PCWatch\SpoolerWatch` instead of
+  `C:\ProgramData\SpoolerWatch`. `-Install` points the existing task to the new folder; copy
+  `last.json` over first if you want to keep the failure state, then delete the old folder.
 - **Update:** run the new version with `-Install` (and the same parameters). The old installed
   copy is kept as `.bak` until the install has succeeded; on failure it is restored.
 - **Uninstall:** `.\Invoke-SpoolerWatch.ps1 -Uninstall` removes the scheduled task.
-  To remove everything, delete `C:\ProgramData\SpoolerWatch` afterwards and, optionally, the
+  To remove everything, delete `C:\ProgramData\PCWatch\SpoolerWatch` afterwards and, optionally, the
   event source: `[System.Diagnostics.EventLog]::DeleteEventSource('SpoolerWatch')`.
 
 ## Troubleshooting
@@ -264,12 +271,16 @@ Get-ScheduledTaskInfo -TaskName SpoolerWatch
 | Exit `30`, `SpoolerHealthy` verify failed | The spooler crashes right after starting, often because of a broken printer driver. Look at the System event log (source *Service Control Manager*, *PrintService*) and reinstall the printer driver. |
 | Exit `40`, `NoStuckJobs` | A job came back or can't be removed; the files were put back. Delete the job by hand or restart the PC. |
 | `[WARN] TaskRunsCleanly` after install | The first run did not end with 0 - read `logs\<date>.log`. |
+| `PCWatch.Core not found` | The script was copied without the module. Keep `scripts\SpoolerWatch` and `modules\PCWatch.Core` side by side as in the repository (an installed copy finds its own `modules\` folder). |
 | No transcript in `logs\` | The run used `-Json`, or `-DataDir` is not writable. |
 | A document someone needs was in quarantine | The `.SPL` file in `quarantine\...` is the raw print data for that printer; it can't simply be opened. Print the document again. |
 
 ## Development and tests
 
-- The script is self-contained (no modules beyond those built into Windows).
+- The script only holds SpoolerWatch's states, checks and tasks. The engine, report, status
+  files, event log, notifications and the installer are in
+  [PCWatch.Core](../../modules/PCWatch.Core/) and are tested there; nothing beyond what ships
+  with Windows is needed.
 - Logic is separate from I/O: every system access is a small function (`Get-SpoolerInfo`,
   `Get-RawPrintJobs`, `Stop-Spooler`, ...) that the tests mock; the decisions
   (`Select-StuckJobs`, `Select-SpoolFiles`, `Test-ShouldNotify`) are pure functions.
@@ -298,7 +309,7 @@ above.
   It is stored only in the scheduled task on the PC - never commit it to this repository.
 - The scheduled task runs the installed copy as `SYSTEM`, so nobody else may be able to change
   it. Under `C:\ProgramData` normal users may create folders (and would then own them), so
-  `-Install` locks `-DataDir` down first (task `DataDirLocked`): owner *Administrators*,
+  `-Install` locks `-DataDir` (and the shared `PCWatch` folder above it) down first (task `DataDirLocked`): owner *Administrators*,
   inheritance off, full control only for *SYSTEM* and *Administrators*, read-only for
   *Users*, and every file inside reset to these permissions. This change is intentionally
   not rolled back. It uses well-known SIDs, so it works on every Windows language.
