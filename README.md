@@ -1,16 +1,23 @@
 # PowerShell-Library
 
-A small collection of self-contained PowerShell scripts for looking after Windows PCs.
-Every script lives in its own folder under [`scripts/`](scripts/) with its own README and
-Pester tests.
+A small collection of PowerShell scripts for looking after Windows PCs from afar: each one
+watches one part of the system, repairs what can be repaired safely and reversibly, and
+reports the rest. Every script lives in its own folder under [`scripts/`](scripts/) with its
+own README and Pester tests; what they share is the module
+[`modules/PCWatch.Core`](modules/PCWatch.Core/).
 
 | Script | What it does |
 |---|---|
 | [SpoolerWatch](scripts/SpoolerWatch/) | Scheduled task that keeps the print spooler running: restarts a stopped or hung spooler, clears stuck print jobs, logs, writes to the event log and can send a push message. |
 
+| Module | What it does |
+|---|---|
+| [PCWatch.Core](modules/PCWatch.Core/) | Shared engine of the scripts: state bitmask, Preflight/Prepare/Execute/Post with rollback, report, status files, event log, notifications, housekeeping, scheduled-task installer. |
+
 ## Conventions
 
-All scripts follow the same pattern, so they read and behave alike:
+All scripts follow the same pattern (implemented once in PCWatch.Core), so they read and
+behave alike:
 
 - **One shared state bitmask** (`[Flags()] enum State`), one bit per check and task, only ever
   appended. The report and `-Json` output show the mask.
@@ -22,6 +29,9 @@ All scripts follow the same pattern, so they read and behave alike:
   `+5` when the rollback was incomplete.
 - **Switches everywhere:** `-PreflightOnly`, `-WhatIf`, `-Json`, `-NoRollback`.
 - **Logic separate from I/O**, so the tests mock every system access and run on any OS.
+- **Repair only what is safe and reversible**; everything else is reported, not changed.
+- **Installed as its own scheduled task** (SYSTEM) with its data in
+  `%ProgramData%\PCWatch\<Script>`, a folder only SYSTEM and Administrators can change.
 - Windows PowerShell 5.1 and PowerShell 7; ASCII-only source files.
 
 ## Tests and CI
@@ -29,7 +39,7 @@ All scripts follow the same pattern, so they read and behave alike:
 The workflow [`.github/workflows/powershell.yml`](.github/workflows/powershell.yml) runs on
 every push and pull request that touches a script:
 
-- **PSScriptAnalyzer** with [`PSScriptAnalyzerSettings.psd1`](PSScriptAnalyzerSettings.psd1)
+- **Static checks:** ASCII-only sources, valid module manifests and **PSScriptAnalyzer** with [`PSScriptAnalyzerSettings.psd1`](PSScriptAnalyzerSettings.psd1)
   (every excluded rule is explained there),
 - **Pester 5** on Windows PowerShell 5.1 (Windows) and PowerShell 7 (Linux).
 
@@ -48,13 +58,16 @@ Run the same locally (the first run downloads, later runs reuse `.tools`):
 ```powershell
 . ./tools/Install-TestTools.ps1          # dot-source: puts .tools/Modules on PSModulePath
 Invoke-ScriptAnalyzer -Path scripts -Recurse -Settings ./PSScriptAnalyzerSettings.psd1
-Invoke-Pester -Path scripts -Output Detailed
+Invoke-ScriptAnalyzer -Path modules -Recurse -Settings ./PSScriptAnalyzerSettings.psd1
+Invoke-Pester -Path modules, scripts -Output Detailed
 ```
 
 ## Contributing a script
 
 1. New folder `scripts/<Name>/` with `Invoke-<Name>.ps1`, `README.md` and
-   `tests/Invoke-<Name>.Tests.ps1`.
+   `tests/Invoke-<Name>.Tests.ps1`. The script loads PCWatch.Core and only holds its own
+   states, checks and tasks ([how](modules/PCWatch.Core/README.md#how-a-script-uses-it);
+   SpoolerWatch is the complete example).
 2. `SPDX-License-Identifier: MIT` at the top of every source file.
 3. No secrets, host names, IP addresses, user names or other personal data in code, docs,
    tests or sample output - this repository is public. Settings like notification URLs are
