@@ -105,15 +105,15 @@ Describe 'Get-BrowserInventory' {
             Should -Be @('Chrome ops/Default', 'Chrome ops/Profile 2', 'Edge guest/Default', 'Edge ops/Default')
     }
     It 'lists store extensions as harmless and leaves out built-in components' {
-        $e = Find-Item $script:inv.Items 'Chrome ops/Default' 'extension' 'Password Helper *'
+        $e = @(Find-Item $script:inv.Items 'Chrome ops/Default' 'extension' 'Password Helper *')
         $e.Count         | Should -Be 1
         $e[0].Value      | Should -Be 'enabled, from the store'
         $e[0].Suspicious | Should -BeFalse
-        (Find-Item $script:inv.Items 'Chrome ops/Default' 'extension' 'Built-in Viewer*').Count | Should -Be 0
+        @(Find-Item $script:inv.Items 'Chrome ops/Default' 'extension' 'Built-in Viewer*').Count | Should -Be 0
         (Find-Item $script:inv.Items 'Chrome ops/Default' 'extension' 'Old Notes *')[0].Value | Should -Be 'disabled, from the store'
     }
     It 'takes an extension from Secure Preferences and its name from the newest manifest and locale' {
-        $e = Find-Item $script:inv.Items 'Chrome ops/Default' 'extension' "*($($script:Coupon))"
+        $e = @(Find-Item $script:inv.Items 'Chrome ops/Default' 'extension' "*($($script:Coupon))")
         $e.Count         | Should -Be 1
         $e[0].Name       | Should -Be "Coupon Finder Pro ($($script:Coupon))"
         $e[0].Value      | Should -Be 'enabled, installed by other software'
@@ -142,7 +142,7 @@ Describe 'Get-BrowserInventory' {
         Mock Get-UserProfileDirs { Get-FakeUsers $script:brokenPC }
         $inv = Get-BrowserInventory
         @($inv.Unreadable.Keys) | Should -Be @('Edge guest/Default')
-        (Find-Item $inv.Items 'Chrome ops/Default' 'extension').Count | Should -Be 3
+        @(Find-Item $inv.Items 'Chrome ops/Default' 'extension').Count | Should -Be 3
     }
     It 'turns machine policies into suspicious items' {
         Mock Get-BrowserPolicyValues { @([pscustomobject]@{ Browser = 'Chrome'; Name = 'ExtensionInstallForcelist\1'; Value = "$($script:Toolbar);https://update.example.invalid" }) }
