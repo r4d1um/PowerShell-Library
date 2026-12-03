@@ -20,8 +20,12 @@
     and, with -NotifyUrl, as a POST (e.g. https://ntfy.sh/<topic>) - failures only when the
     result changed since the last run, so a broken printer doesn't send a message every 10 min.
 
-    -Install copies the script to <DataDir>, registers the event source and the scheduled task.
-    -Uninstall removes the scheduled task (logs and quarantine stay).
+    -Install copies the script and the PCWatch.Core module to <DataDir>, registers the event
+    source and the scheduled task. -Uninstall removes the scheduled task (logs and quarantine stay).
+
+    The engine, reports, status files, event log, notifications and the installer live in the
+    shared module PCWatch.Core (modules\PCWatch.Core in the repository, <DataDir>\modules\PCWatch.Core
+    when installed); this script only holds its states, checks and tasks.
 
     Full documentation: README.md next to this script.
 .PARAMETER PreflightOnly
@@ -32,7 +36,7 @@
 .PARAMETER NoRollback
     On a failure keep every change made so far (for debugging) instead of undoing it.
 .PARAMETER Install
-    Copy this script to -DataDir, register the event log source and the scheduled task
+    Copy this script and PCWatch.Core to -DataDir, register the event log source and the scheduled task
     "SpoolerWatch" (runs as SYSTEM at startup and every -IntervalMinutes). Needs admin rights.
     The monitor settings given together with -Install are stored in the task's arguments.
 .PARAMETER Uninstall
@@ -53,13 +57,13 @@
     logs' command line - treat it like a password and never commit it.
 .PARAMETER DataDir
     Folder for the installed script, logs, status files and quarantine.
-    Default: %ProgramData%\SpoolerWatch.
+    Default: %ProgramData%\PCWatch\SpoolerWatch.
 .OUTPUTS
     Exit code: 0 all good, 10 Preflight, 20 Prepare, 30 Execute, 40 Post failed;
     +5 (25/35/45) when the rollback could not undo everything. With -Json also a JSON object.
 .NOTES
     Runs on Windows PowerShell 5.1 and PowerShell 7. Needs the PrintManagement module
-    (Windows 8 / Server 2012 or later) and admin rights or SYSTEM.
+    (Windows 8 / Server 2012 or later), admin rights or SYSTEM, and the PCWatch.Core module.
 .EXAMPLE
     ./Invoke-SpoolerWatch.ps1 -PreflightOnly        # diagnose only, change nothing
     ./Invoke-SpoolerWatch.ps1 -WhatIf               # show which repair tasks would run
@@ -83,17 +87,25 @@ param(
     [ValidateRange(1, 1440)][int]$ErrorGraceMinutes = 5,    # jobs in Error/Deleting/Blocked longer than this are stuck
     [ValidateRange(1, 365)][int]$KeepDays           = 30,   # logs and quarantine are pruned after this
     [string]$NotifyUrl = '',
-    [string]$DataDir = $(if ($env:ProgramData) { Join-Path $env:ProgramData 'SpoolerWatch' }
-                         else { Join-Path ([IO.Path]::GetTempPath()) 'SpoolerWatch' })
+    [string]$DataDir = $(if ($env:ProgramData) { Join-Path (Join-Path $env:ProgramData 'PCWatch') 'SpoolerWatch' }
+                         else { Join-Path (Join-Path ([IO.Path]::GetTempPath()) 'PCWatch') 'SpoolerWatch' })
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$script:Version     = '1.0.0'
-$script:TaskName    = 'SpoolerWatch'
-$script:EventSource = 'SpoolerWatch'
-$script:SelfPath    = $PSCommandPath
+$script:Name    = 'SpoolerWatch'
+$script:Version = '1.1.0'
+
+# PCWatch.Core: next to the installed copy, or in the repository two folders up.
+$coreManifest = @(
+    (Join-Path $PSScriptRoot 'modules/PCWatch.Core/PCWatch.Core.psd1'),
+    (Join-Path $PSScriptRoot '../../modules/PCWatch.Core/PCWatch.Core.psd1')
+) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if (-not $coreManifest) {
+    throw "PCWatch.Core not found: expected $PSScriptRoot\modules\PCWatch.Core or the repository's modules folder"
+}
+Import-Module $coreManifest -Force
 
 # === CONFIG 1: shared bitmask - one bit per check/task, append only =========
 [Flags()] enum State {
@@ -137,18 +149,11 @@ $script:SelfPath    = $PSCommandPath
 }
 
 # === I/O: every system access goes through these, so Pester can mock them ====
-function Test-IsWindows { $env:OS -eq 'Windows_NT' }
-
-function Test-IsAdmin {
-    if (-not (Test-IsWindows)) { return $false }
-    $id = [Security.Principal.WindowsIdentity]::GetCurrent()
-    ([Security.Principal.WindowsPrincipal]$id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-}
-
+# (Windows/admin checks, event log, notification and scheduled task are in PCWatch.Core)
 function Test-PrintModule { [bool](Get-Command Get-PrintJob -ErrorAction SilentlyContinue) }
 
 function Get-SpoolDir {
-    if (-not (Test-IsWindows)) { return '' }
+    if (-not (Test-PCWatchWindows)) { return '' }
     $dir = $null
     try {
         $dir = (Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Print\Printers' `
@@ -225,49 +230,7 @@ function Set-SpoolerStartMode ([ValidateSet('Automatic', 'Manual', 'Disabled')][
     Set-Service -Name Spooler -StartupType $Mode -ErrorAction Stop
 }
 
-# The task runs the script in DataDir as SYSTEM, so only SYSTEM and Administrators may change
-# anything there. Under %ProgramData% normal users may create folders and then own them, so
-# owner and permissions are reset for the folder and everything in it (well-known SIDs, so
-# it works on every Windows language).
-function Set-DataDirLockdown ([string]$Path) {
-    New-Item -ItemType Directory -Path $Path -Force | Out-Null
-    $calls = @(
-        @($Path, '/setowner', '*S-1-5-32-544', '/T', '/C', '/Q'),
-        @($Path, '/inheritance:r', '/grant:r', '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F',
-          '*S-1-5-32-545:(OI)(CI)RX', '/Q'),
-        @((Join-Path $Path '*'), '/reset', '/T', '/C', '/Q')
-    )
-    foreach ($a in $calls) {
-        $out = & icacls.exe @a 2>&1
-        if ($LASTEXITCODE -ne 0 -and $a[1] -ne '/reset') { throw "icacls $($a[1]) failed: $out" }
-    }
-}
-
-function Test-DataDirLocked ([string]$Path) {
-    if (-not (Test-Path -LiteralPath $Path -PathType Container)) { return $false }
-    $acl   = Get-Acl -LiteralPath $Path
-    $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
-    $writeBits = [System.Security.AccessControl.FileSystemRights]('WriteData, AppendData, WriteExtendedAttributes, ' +
-                 'WriteAttributes, Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership')
-    $rules = $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
-    $usersCanWrite = @($rules | Where-Object {
-        $_.AccessControlType -eq 'Allow' -and
-        $_.IdentityReference.Value -notin 'S-1-5-18', 'S-1-5-32-544' -and
-        ([long]$_.FileSystemRights -band [long]$writeBits) -ne 0
-    }).Count -gt 0
-    $owner -eq 'S-1-5-32-544' -and $acl.AreAccessRulesProtected -and -not $usersCanWrite
-}
-
-function Send-Notification ([string]$Url, [string]$Title, [string]$Text) {
-    Invoke-RestMethod -Uri $Url -Method Post -Body $Text -Headers @{ Title = $Title } -TimeoutSec 15 | Out-Null
-}
-
-function Write-SpoolerEvent ([string]$Type, [int]$Id, [string]$Text) {
-    if ([System.Diagnostics.EventLog]::SourceExists($script:EventSource)) {
-        [System.Diagnostics.EventLog]::WriteEntry($script:EventSource, $Text, $Type, $Id)
-    }
-}
-
+# === Pure logic (no I/O) ====================================================
 # === Pure logic (no I/O) ====================================================
 function ConvertTo-StartupType ([string]$CimStartMode) {
     switch ($CimStartMode) { 'Auto' { 'Automatic' } 'Manual' { 'Manual' } default { 'Disabled' } }
@@ -291,24 +254,14 @@ function Select-SpoolFiles ([object[]]$Files, [int[]]$StuckIds, [datetime]$Cutof
     })
 }
 
-function Test-ShouldNotify ($Last, $Current) {
-    if (@($Current.repairs).Count -gt 0) { return $true }                 # every repair is news
-    if ($null -eq $Last) { return $Current.exitCode -ne 0 }
-    $Current.exitCode -ne $Last.exitCode                                   # failure started or ended
+# Monitor settings that -Install stores in the scheduled task (-File and -DataDir are added by PCWatch.Core).
+function Get-TaskArguments ([int]$MaxAge, [int]$Grace, [int]$Keep, [string]$Url) {
+    $a = @('-MaxJobAgeMinutes', $MaxAge, '-ErrorGraceMinutes', $Grace, '-KeepDays', $Keep)
+    if ($Url) { $a += @('-NotifyUrl', $Url) }
+    $a
 }
 
-function Format-RunMessage ($Record) {
-    if ($Record.exitCode -ne 0) {
-        $msg = "FAILED in $($Record.step) (exit $($Record.exitCode)): $($Record.error)"
-    } elseif (@($Record.repairs).Count -gt 0) {
-        $msg = 'Repaired: ' + (@($Record.repairs) -join '; ')
-    } else {
-        $msg = 'Spooler OK'
-    }
-    $msg
-}
-
-# === CONFIG 2a: monitor - checks and tasks ===================================
+# === CONFIG 2: monitor - checks and tasks ===================================
 function New-ScriptContext (
     [string]$Data     = $DataDir,
     [int]$MaxAge      = $MaxJobAgeMinutes,
@@ -320,20 +273,13 @@ function New-ScriptContext (
         MaxAge   = $MaxAge
         Grace    = $Grace
     }
-    $script:Repairs           = [System.Collections.Generic.List[string]]::new()
     $script:MovedFiles        = [System.Collections.Generic.List[object]]::new()
     $script:Quarantine        = $null
     $script:CreatedQuarantine = $false
     $script:OldStartMode      = $null
 
-    $checks = @(
+    $checks = @(Get-PCWatchBaseChecks ([State])) + @(       # RunningOnWindows, RunningAsAdmin
         # -- Preflight: must be true, else nothing can be done --
-        [pscustomobject]@{ State = [State]::RunningOnWindows; Phase = 'Preflight'
-            Test = { Test-IsWindows }
-            Hint = 'Not Windows - the print spooler only exists there' }
-        [pscustomobject]@{ State = [State]::RunningAsAdmin; Phase = 'Preflight'
-            Test = { Test-IsAdmin }
-            Hint = 'Run elevated or as SYSTEM (the scheduled task does)' }
         [pscustomobject]@{ State = [State]::PrintModuleAvailable; Phase = 'Preflight'
             Test = { Test-PrintModule }
             Hint = 'PrintManagement module (Get-PrintJob) missing - needs Windows 8 / Server 2012 or later' }
@@ -462,441 +408,28 @@ function New-ScriptContext (
             Verify = { (Get-SpoolerInfo).State -eq 'Running' -and (Test-SpoolerResponds) } }
     )
 
-    $ctx = New-CheckContext -Checks $checks -Tasks $tasks
-    $ctx.Repairs = $script:Repairs
-    $ctx.Cfg     = $script:Cfg
+    $ctx = New-PCWatchContext -StateType ([State]) -Checks $checks -Tasks $tasks
+    $ctx.Cfg = $script:Cfg
+    $script:Repairs = $ctx.Repairs      # the task blocks add to it; the run record reads it
     $ctx
-}
-
-# === CONFIG 2b: install / uninstall - checks and tasks ======================
-function Get-CommonPreflight {
-    @(
-        [pscustomobject]@{ State = [State]::RunningOnWindows; Phase = 'Preflight'
-            Test = { Test-IsWindows }; Hint = 'Not Windows' }
-        [pscustomobject]@{ State = [State]::RunningAsAdmin; Phase = 'Preflight'
-            Test = { Test-IsAdmin }; Hint = 'Start PowerShell with "Run as administrator"' }
-        [pscustomobject]@{ State = [State]::ScheduledTasksAvailable; Phase = 'Preflight'
-            Test = { [bool](Get-Command Register-ScheduledTask -ErrorAction SilentlyContinue) }
-            Hint = 'ScheduledTasks module missing' }
-    )
-}
-
-function New-InstallContext {
-    $script:InstallPath     = Join-Path $DataDir 'Invoke-SpoolerWatch.ps1'
-    $script:HadOldScript    = $false
-    $script:CreatedEventSrc = $false
-    $script:OldTaskXml      = $null
-
-    $argList = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-                 '-File', "`"$script:InstallPath`"", '-DataDir', "`"$DataDir`"",
-                 '-MaxJobAgeMinutes', $MaxJobAgeMinutes, '-ErrorGraceMinutes', $ErrorGraceMinutes,
-                 '-KeepDays', $KeepDays)
-    if ($NotifyUrl) { $argList += @('-NotifyUrl', "`"$NotifyUrl`"") }
-    $script:TaskArgs = $argList -join ' '
-
-    $checks = @(Get-CommonPreflight) + @(
-        [pscustomobject]@{ State = [State]::TaskExists; Phase = 'Post'
-            Test = { [bool](Get-ScheduledTask -TaskName $script:TaskName -ErrorAction SilentlyContinue) }
-            Hint = 'Scheduled task not found after registering' }
-        [pscustomobject]@{ State = [State]::TaskRunsCleanly; Phase = 'Post'; Optional = $true
-            Test = {
-                Start-ScheduledTask -TaskName $script:TaskName
-                $deadline = [DateTime]::UtcNow.AddSeconds(150)
-                do { Start-Sleep -Seconds 3 }
-                while ((Get-ScheduledTask -TaskName $script:TaskName).State -eq 'Running' -and [DateTime]::UtcNow -lt $deadline)
-                (Get-ScheduledTaskInfo -TaskName $script:TaskName).LastTaskResult -eq 0 }
-            Hint = 'first run did not end with 0 - see the log in <DataDir>\logs' }
-    )
-
-    $tasks = @(
-        # must come before the copy: nobody but admins/SYSTEM may change what SYSTEM runs.
-        # No Undo on purpose - tighter permissions on our own folder are harmless if the
-        # install fails, and the old (possibly user-owned) state must not come back.
-        [pscustomobject]@{ State = [State]::DataDirLocked; Phase = 'Prepare'
-            Run    = { Set-DataDirLockdown $DataDir }
-            Verify = { Test-DataDirLocked $DataDir } }
-
-        [pscustomobject]@{ State = [State]::ScriptInstalled; Phase = 'Prepare'
-            Requires = [State]::DataDirLocked
-            Run    = {
-                New-Item -ItemType Directory -Path $DataDir -Force | Out-Null
-                $same = [IO.Path]::GetFullPath($script:SelfPath) -eq [IO.Path]::GetFullPath($script:InstallPath)
-                if ($same) { return }
-                if (Test-Path -LiteralPath $script:InstallPath) {
-                    Copy-Item -LiteralPath $script:InstallPath -Destination "$script:InstallPath.bak" -Force
-                    $script:HadOldScript = $true
-                }
-                Copy-Item -LiteralPath $script:SelfPath -Destination $script:InstallPath -Force }
-            Verify = { Test-Path -LiteralPath $script:InstallPath -PathType Leaf }
-            Undo   = {
-                if ($script:HadOldScript -and (Test-Path -LiteralPath "$script:InstallPath.bak")) {
-                    Move-Item -LiteralPath "$script:InstallPath.bak" -Destination $script:InstallPath -Force
-                } elseif (-not $script:HadOldScript -and $script:SelfPath -ne $script:InstallPath) {
-                    Remove-Item -LiteralPath $script:InstallPath -Force -ErrorAction SilentlyContinue
-                } }
-            Commit = { Remove-Item -LiteralPath "$script:InstallPath.bak" -Force -ErrorAction SilentlyContinue } }
-
-        [pscustomobject]@{ State = [State]::EventSourceReady; Phase = 'Prepare'
-            Run    = {
-                if (-not [System.Diagnostics.EventLog]::SourceExists($script:EventSource)) {
-                    [System.Diagnostics.EventLog]::CreateEventSource($script:EventSource, 'Application')
-                    $script:CreatedEventSrc = $true
-                } }
-            Verify = { [System.Diagnostics.EventLog]::SourceExists($script:EventSource) }
-            Undo   = {
-                if ($script:CreatedEventSrc -and [System.Diagnostics.EventLog]::SourceExists($script:EventSource)) {
-                    [System.Diagnostics.EventLog]::DeleteEventSource($script:EventSource) } } }
-
-        [pscustomobject]@{ State = [State]::TaskRegistered; Phase = 'Execute'
-            Requires = [State]'ScriptInstalled, EventSourceReady'
-            Run    = {
-                if (Get-ScheduledTask -TaskName $script:TaskName -ErrorAction SilentlyContinue) {
-                    $script:OldTaskXml = Export-ScheduledTask -TaskName $script:TaskName
-                }
-                $action    = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $script:TaskArgs
-                $atBoot    = New-ScheduledTaskTrigger -AtStartup
-                $atBoot.Delay = 'PT2M'
-                $repeat    = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) `
-                                -RepetitionInterval (New-TimeSpan -Minutes $IntervalMinutes)
-                $principal = New-ScheduledTaskPrincipal -UserId 'NT AUTHORITY\SYSTEM' -LogonType ServiceAccount -RunLevel Highest
-                $settings  = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 5) `
-                                -MultipleInstances IgnoreNew -StartWhenAvailable `
-                                -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-                Register-ScheduledTask -TaskName $script:TaskName -Action $action -Trigger @($atBoot, $repeat) `
-                    -Principal $principal -Settings $settings -Force `
-                    -Description "Watches and repairs the print spooler every $IntervalMinutes min (SpoolerWatch $script:Version)" | Out-Null }
-            Undo   = {
-                if ($script:OldTaskXml) {
-                    Register-ScheduledTask -TaskName $script:TaskName -Xml $script:OldTaskXml -User 'NT AUTHORITY\SYSTEM' -Force | Out-Null
-                } else {
-                    Unregister-ScheduledTask -TaskName $script:TaskName -Confirm:$false -ErrorAction SilentlyContinue
-                } } }
-    )
-
-    New-CheckContext -Checks $checks -Tasks $tasks
-}
-
-function New-UninstallContext {
-    $script:OldTaskXml = $null
-    $checks = @(Get-CommonPreflight) + @(
-        [pscustomobject]@{ State = [State]::TaskGone; Phase = 'Post'
-            Test = { -not (Get-ScheduledTask -TaskName $script:TaskName -ErrorAction SilentlyContinue) }
-            Hint = 'Scheduled task still exists' }
-    )
-    $tasks = @(
-        [pscustomobject]@{ State = [State]::TaskRemoved; Phase = 'Execute'
-            Run  = {
-                if (Get-ScheduledTask -TaskName $script:TaskName -ErrorAction SilentlyContinue) {
-                    $script:OldTaskXml = Export-ScheduledTask -TaskName $script:TaskName
-                    Unregister-ScheduledTask -TaskName $script:TaskName -Confirm:$false
-                } }
-            Undo = {
-                if ($script:OldTaskXml -and -not (Get-ScheduledTask -TaskName $script:TaskName -ErrorAction SilentlyContinue)) {
-                    Register-ScheduledTask -TaskName $script:TaskName -Xml $script:OldTaskXml -User 'NT AUTHORITY\SYSTEM' -Force | Out-Null
-                } } }
-    )
-    New-CheckContext -Checks $checks -Tasks $tasks
-}
-
-# === After a monitor run: record, event log, notification, housekeeping =====
-function New-RunRecord ($Ctx) {
-    [ordered]@{
-        timeUtc  = [DateTime]::UtcNow.ToString('o')
-        host     = [string]$env:COMPUTERNAME
-        version  = $script:Version
-        exitCode = $Ctx.ExitCode
-        step     = $Ctx.Step
-        mask     = [long]$Ctx.State
-        states   = $Ctx.State.ToString()
-        repairs  = @($Ctx.Repairs)
-        error    = if ($Ctx.Errors.ContainsKey('_step')) { $Ctx.Errors['_step'] } else { '' }
-    }
-}
-
-function Invoke-Housekeeping ([string]$Root, [int]$Days) {
-    $limit = [DateTime]::UtcNow.AddDays(-$Days)
-    foreach ($sub in 'logs', 'quarantine') {
-        $p = Join-Path $Root $sub
-        if (-not (Test-Path -LiteralPath $p)) { continue }
-        Get-ChildItem -LiteralPath $p -Force | Where-Object { $_.LastWriteTimeUtc -lt $limit } |
-            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-    }
-}
-
-function Complete-MonitorRun ($Ctx) {
-    $data   = $Ctx.Cfg.DataDir
-    $record = New-RunRecord $Ctx
-    $text   = Format-RunMessage $record
-    $line   = $record | ConvertTo-Json -Compress
-    try {
-        $logDir = Join-Path $data 'logs'
-        New-Item -ItemType Directory -Path $logDir -Force | Out-Null
-        Add-Content -LiteralPath (Join-Path $logDir ('status-{0:yyyy-MM-dd}.jsonl' -f [DateTime]::UtcNow)) -Value $line
-
-        $lastPath = Join-Path $data 'last.json'
-        $last = $null
-        if (Test-Path -LiteralPath $lastPath) { $last = Get-Content -LiteralPath $lastPath -Raw | ConvertFrom-Json }
-        # written under a temp name, then renamed, so a reader never sees half a file
-        Set-Content -LiteralPath "$lastPath.tmp" -Value $line
-        Move-Item -LiteralPath "$lastPath.tmp" -Destination $lastPath -Force
-    } catch {
-        Write-Host "  (status not written: $($_.Exception.Message))" -ForegroundColor Yellow
-    }
-
-    try {
-        if ($record.exitCode -ne 0)              { Write-SpoolerEvent 'Error'   1002 $text }
-        elseif (@($record.repairs).Count -gt 0)  { Write-SpoolerEvent 'Warning' 1001 $text }
-    } catch { Write-Host "  (event log: $($_.Exception.Message))" -ForegroundColor Yellow }
-
-    if ($NotifyUrl -and (Test-ShouldNotify $last $record)) {
-        try   { Send-Notification $NotifyUrl "SpoolerWatch $($record.host)" $text }
-        catch { Write-Host "  (notification failed: $($_.Exception.Message))" -ForegroundColor Yellow }
-    }
-
-    try { Invoke-Housekeeping $data $KeepDays } catch { Write-Host "  (housekeeping: $($_.Exception.Message))" -ForegroundColor Yellow }
-
-    if (-not $Ctx.Json) {
-        $col = if ($record.exitCode -ne 0) { 'Red' } elseif (@($record.repairs).Count) { 'Yellow' } else { 'Green' }
-        Write-Host "  >> $text" -ForegroundColor $col
-    }
-}
-
-function Write-Banner ([string]$Mode) {
-    $bar = '+' + ('-' * 62) + '+'
-    Write-Host $bar -ForegroundColor DarkCyan
-    Write-Host ('| {0,-60} |' -f "SpoolerWatch $script:Version  -  print spooler guard") -ForegroundColor Cyan
-    Write-Host ('| {0,-60} |' -f ('host {0}   mode {1}   {2:yyyy-MM-dd HH:mm} UTC' -f $env:COMPUTERNAME, $Mode, [DateTime]::UtcNow)) -ForegroundColor Cyan
-    Write-Host $bar -ForegroundColor DarkCyan
-}
-
-# === ENGINE - copy unchanged ================================================
-function New-CheckContext ([object[]]$Checks, [object[]]$Tasks) {
-    @{
-        State    = [State]::None
-        Errors   = @{}
-        Checks   = @($Checks)
-        Tasks    = @($Tasks)
-        Done     = [System.Collections.Generic.List[object]]::new()   # tasks that ran, for rollback/commit
-        Rollback = [ordered]@{}
-        Json     = $false
-        Step     = 'Preflight'
-        ExitCode = 0
-    }
-}
-
-function Get-Field ($Obj, [string]$Name, $Default = $null) {
-    $p = $Obj.PSObject.Properties[$Name]
-    if ($p) { $p.Value } else { $Default }
-}
-
-function Add-State    ($Ctx, [State]$Flag) { $Ctx.State = [State]([long]$Ctx.State -bor [long]$Flag) }
-function Remove-State ($Ctx, [State]$Flag) { $Ctx.State = [State]([long]$Ctx.State -band -bnot [long]$Flag) }
-function Test-State   ($Ctx, [State]$Flag) { ([long]$Ctx.State -band [long]$Flag) -eq [long]$Flag }
-function Get-Missing  ($Ctx, [State]$Mask) { [State]([long]$Mask -band -bnot [long]$Ctx.State) }
-
-# Required mask of a phase: its non-optional checks and/or all its tasks
-function Get-PhaseMask ($Ctx, [string]$Phase, [switch]$Checks, [switch]$Tasks) {
-    [long]$m = 0
-    if ($Checks) {
-        foreach ($c in $Ctx.Checks) {
-            if ($c.Phase -eq $Phase -and -not (Get-Field $c 'Optional' $false)) { $m = $m -bor [long]$c.State }
-        }
-    }
-    if ($Tasks) {
-        foreach ($t in $Ctx.Tasks) { if ($t.Phase -eq $Phase) { $m = $m -bor [long]$t.State } }
-    }
-    [State]$m
-}
-
-function Assert-State ($Ctx, [string]$What, [State]$Mask) {
-    $missing = Get-Missing $Ctx $Mask
-    if ([long]$missing -ne 0) {
-        throw ("{0} blocked, missing: {1} (0x{2:X})" -f $What, $missing, [long]$missing)
-    }
-}
-
-function Invoke-Checks ($Ctx, [string]$Phase) {
-    foreach ($c in @($Ctx.Checks | Where-Object Phase -eq $Phase)) {
-        $name = $c.State.ToString()
-        Remove-State $Ctx $c.State
-        $Ctx.Errors.Remove($name)
-        try {
-            if ([bool](& $c.Test | Select-Object -Last 1)) { Add-State $Ctx $c.State }
-        } catch {
-            $Ctx.Errors[$name] = $_.Exception.Message
-        }
-    }
-}
-
-function Invoke-TaskList {
-    [CmdletBinding(SupportsShouldProcess)] param($Ctx, [string]$Phase)
-    foreach ($t in @($Ctx.Tasks | Where-Object Phase -eq $Phase)) {
-        $name = $t.State.ToString()
-        if (-not $PSCmdlet.ShouldProcess($name, "$Phase task")) { continue }
-        try {
-            Assert-State $Ctx "$Phase/$name" (Get-Field $t 'Requires' ([State]::None))
-            $Ctx.Done.Add($t)                 # from here on it may have changed something
-            & $t.Run | Out-Host
-            $verify = Get-Field $t 'Verify'
-            if ($verify -and -not [bool](& $verify | Select-Object -Last 1)) {
-                throw "$Phase/${name}: verify failed"
-            }
-            Add-State $Ctx $t.State
-        } catch {
-            $Ctx.Errors[$name] = $_.Exception.Message
-            throw                              # fail fast
-        }
-    }
-}
-
-function Invoke-Preflight ($Ctx) {
-    $Ctx.Step  = 'Preflight'
-    $Ctx.State = [State]::None
-    Invoke-Checks $Ctx 'Preflight'
-    Assert-State $Ctx 'Preflight' (Get-PhaseMask $Ctx 'Preflight' -Checks)
-}
-
-function Invoke-Prepare {
-    [CmdletBinding(SupportsShouldProcess)] param($Ctx)
-    $Ctx.Step = 'Prepare'
-    Invoke-TaskList $Ctx 'Prepare'
-    if ($WhatIfPreference) { return }
-    Invoke-Checks $Ctx 'Prepare'
-    Assert-State $Ctx 'Prepare' (Get-PhaseMask $Ctx 'Prepare' -Checks -Tasks)
-}
-
-function Invoke-Execute {
-    [CmdletBinding(SupportsShouldProcess)] param($Ctx)
-    $Ctx.Step = 'Execute'
-    $failure = $null
-    try { Invoke-TaskList $Ctx 'Execute' } catch { $failure = $_ }
-    if ($WhatIfPreference) { return }
-    $Ctx.Step = 'Post'
-    Invoke-Checks $Ctx 'Post'                     # always, also after a failed task
-    if ($failure) { $Ctx.Step = 'Execute'; throw $failure }
-    Assert-State $Ctx 'Post' (Get-PhaseMask $Ctx 'Post' -Checks)
-}
-
-function Write-StateReport ($Ctx, [string]$Title, [string[]]$Phases) {
-    if ($Ctx.Json) { return }
-    Write-Host ("`n=== {0,-9} mask=0x{1:X4} ===" -f $Title, [long]$Ctx.State) -ForegroundColor Cyan
-    foreach ($phase in $Phases) {
-        $items = @($Ctx.Tasks | Where-Object Phase -eq $phase) + @($Ctx.Checks | Where-Object Phase -eq $phase)
-        foreach ($i in $items) {
-            $name   = $i.State.ToString()
-            $isTask = [bool]$i.PSObject.Properties['Run']
-            $kind   = if ($isTask) { 'task ' } else { 'check' }
-            if (Test-State $Ctx $i.State)              { $tag = '[ OK ]'; $col = 'Green';    $msg = '' }
-            elseif ($Ctx.Errors.ContainsKey($name))    { $tag = '[ERR ]'; $col = 'Red';      $msg = $Ctx.Errors[$name] }
-            elseif ($isTask)                           { $tag = '[ -- ]'; $col = 'DarkGray'; $msg = 'not run' }
-            elseif (Get-Field $i 'Optional' $false)    { $tag = '[WARN]'; $col = 'Yellow';   $msg = Get-Field $i 'Hint' '' }
-            else                                       { $tag = '[FAIL]'; $col = 'Red';      $msg = Get-Field $i 'Hint' '' }
-            Write-Host ("  {0} {1} {2,-20} {3}" -f $tag, $kind, $name, $msg) -ForegroundColor $col
-        }
-    }
-}
-
-function Invoke-Rollback ($Ctx) {
-    $complete = $true
-    for ($i = $Ctx.Done.Count - 1; $i -ge 0; $i--) {      # newest first
-        $t    = $Ctx.Done[$i]
-        $name = $t.State.ToString()
-        $undo = Get-Field $t 'Undo'
-        if (-not $undo) { $Ctx.Rollback[$name] = 'KEEP'; continue }
-        try {
-            & $undo | Out-Host
-            Remove-State $Ctx $t.State
-            $Ctx.Rollback[$name] = 'UNDONE'
-        } catch {
-            $Ctx.Rollback[$name] = "FAILED: $($_.Exception.Message)"
-            $complete = $false                              # keep rolling back the rest
-        }
-    }
-    $Ctx.Done.Clear()
-    $complete
-}
-
-function Invoke-Commit ($Ctx) {
-    foreach ($t in $Ctx.Done) {
-        $commit = Get-Field $t 'Commit'
-        if (-not $commit) { continue }
-        try   { & $commit | Out-Host }
-        catch { $Ctx.Errors["$($t.State)/commit"] = $_.Exception.Message }   # backup stays, result is fine
-    }
-    $Ctx.Done.Clear()
-}
-
-function Write-RollbackReport ($Ctx) {
-    if ($Ctx.Json -or $Ctx.Rollback.Count -eq 0) { return }
-    Write-Host ("`n=== Rollback  mask=0x{0:X4} ===" -f [long]$Ctx.State) -ForegroundColor Magenta
-    foreach ($r in $Ctx.Rollback.GetEnumerator()) {
-        switch -Wildcard ($r.Value) {
-            'UNDONE'  { Write-Host ("  [UNDO] task  {0,-20} reverted" -f $r.Key) -ForegroundColor Green }
-            'KEEP'    { Write-Host ("  [KEEP] task  {0,-20} no Undo, change stays" -f $r.Key) -ForegroundColor Yellow }
-            'FAILED*' { Write-Host ("  [ERR ] task  {0,-20} {1}" -f $r.Key, $r.Value) -ForegroundColor Red }
-        }
-    }
-}
-
-function Invoke-Main {
-    [CmdletBinding(SupportsShouldProcess)] param($Ctx, [switch]$PreflightOnly, [switch]$NoRollback)
-    try {
-        try { Invoke-Preflight $Ctx } finally { Write-StateReport $Ctx 'Preflight' @('Preflight') }
-        if ($PreflightOnly) { return }
-        try { Invoke-Prepare $Ctx }   finally { Write-StateReport $Ctx 'Prepare' @('Prepare') }
-        try { Invoke-Execute $Ctx }   finally { Write-StateReport $Ctx 'Execute' @('Execute', 'Post') }
-        if ($WhatIfPreference) { return }
-        Invoke-Commit $Ctx
-        if (-not $Ctx.Json) { Write-Host "`n  ALL GREEN" -ForegroundColor Green }
-    } catch {
-        $Ctx.ExitCode = @{ Preflight = 10; Prepare = 20; Execute = 30; Post = 40 }[$Ctx.Step]
-        $Ctx.Errors['_step'] = $_.Exception.Message
-        if (-not $Ctx.Json) { Write-Host ("`n  {0} FAILED: {1}" -f $Ctx.Step, $_.Exception.Message) -ForegroundColor Red }
-        if ($Ctx.Done.Count -gt 0 -and -not $NoRollback -and -not $WhatIfPreference) {
-            if (-not (Invoke-Rollback $Ctx)) { $Ctx.ExitCode += 5 }
-            Write-RollbackReport $Ctx
-        }
-    } finally {
-        if ($Ctx.Json) {
-            [pscustomobject]@{
-                step     = $Ctx.Step
-                exitCode = $Ctx.ExitCode
-                mask     = [long]$Ctx.State
-                states   = $Ctx.State.ToString()
-                errors   = $Ctx.Errors
-                rollback = $Ctx.Rollback
-            } | ConvertTo-Json -Compress
-        }
-    }
 }
 
 # Dot-sourcing (tests) only loads the functions; running the file executes.
 if ($MyInvocation.InvocationName -ne '.') {
     $mode = if ($Install) { 'Install' } elseif ($Uninstall) { 'Uninstall' } else { 'Monitor' }
-    $transcript = $false
-    if (-not $Json) {
-        try {
-            $logDir = Join-Path $DataDir 'logs'
-            New-Item -ItemType Directory -Path $logDir -Force | Out-Null
-            Start-Transcript -Path (Join-Path $logDir ('{0:yyyy-MM-dd}.log' -f [DateTime]::UtcNow)) -Append | Out-Null
-            $transcript = $true
-        } catch {
-            Write-Host "  (no log file: $($_.Exception.Message))" -ForegroundColor Yellow
-        }
-        Write-Banner $mode
-    }
-
     $ctx = switch ($mode) {
-        'Install'   { New-InstallContext }
-        'Uninstall' { New-UninstallContext }
+        'Install' {
+            New-PCWatchInstallContext -StateType ([State]) -Name $script:Name -Version $script:Version `
+                -ScriptPath $PSCommandPath -DataDir $DataDir -IntervalMinutes $IntervalMinutes `
+                -ScriptArguments (Get-TaskArguments $MaxJobAgeMinutes $ErrorGraceMinutes $KeepDays $NotifyUrl) `
+                -Description "Watches and repairs the print spooler every $IntervalMinutes min (SpoolerWatch $script:Version)"
+        }
+        'Uninstall' { New-PCWatchUninstallContext -StateType ([State]) -Name $script:Name }
         default     { New-ScriptContext }
     }
-    $ctx.Json = $Json.IsPresent
-    try {
-        Invoke-Main $ctx -PreflightOnly:$PreflightOnly -NoRollback:$NoRollback
-        if ($mode -eq 'Monitor' -and -not $PreflightOnly -and -not $WhatIfPreference) { Complete-MonitorRun $ctx }
-    } finally {
-        if ($transcript) { Stop-Transcript | Out-Null }
-    }
+    Invoke-PCWatchScript -Context $ctx -Name $script:Name -Version $script:Version -Title 'print spooler guard' `
+        -Mode $mode -DataDir $DataDir -KeepDays $KeepDays -NotifyUrl $NotifyUrl -OkText 'Spooler OK' `
+        -HousekeepFolders @('logs', 'quarantine') `
+        -PreflightOnly:$PreflightOnly -NoRollback:$NoRollback -Json:$Json -WhatIf:$WhatIfPreference
     exit $ctx.ExitCode
 }

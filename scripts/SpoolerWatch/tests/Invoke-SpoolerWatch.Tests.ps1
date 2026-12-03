@@ -4,42 +4,12 @@
 # Pester 5 tests for Invoke-SpoolerWatch.ps1.
 # Nothing here touches a real spooler: every system access (service, jobs, spool folder,
 # event log, notification) is mocked, the spool folder is a folder in $TestDrive.
+# The engine itself (Preflight/Prepare/Execute/Post, rollback, exit codes), the status files
+# and the installer are tested in modules/PCWatch.Core/tests.
 # Runs on Windows PowerShell 5.1 and PowerShell 7 (Windows, Linux, macOS).
 
 BeforeAll {
     . "$PSScriptRoot/../Invoke-SpoolerWatch.ps1"
-
-    function New-FakeCheck ([State]$State, [string]$Phase, [bool]$Pass, [switch]$Optional, [switch]$Throws) {
-        $box = @{ Pass = $Pass; Calls = 0 }
-        [pscustomobject]@{
-            State = $State; Phase = $Phase; Optional = $Optional.IsPresent; Hint = "fake $State"; Box = $box
-            Test  = if ($Throws) { { throw 'boom' } } else { { $box.Calls++; $box.Pass }.GetNewClosure() }
-        }
-    }
-
-    function New-FakeTask ([State]$State, [string]$Phase, [State]$Requires = 'None', [switch]$Fails,
-                           [switch]$Undoable, [switch]$UndoFails, [switch]$Committable, $Log) {
-        $box      = @{ Runs = 0; Undos = 0; Commits = 0 }
-        $fail     = $Fails.IsPresent
-        $undoFail = $UndoFails.IsPresent
-        $name     = "$State"
-        $undo     = $null
-        $commit   = $null
-        if ($Undoable -or $UndoFails) {
-            $undo = { $box.Undos++; if ($null -ne $Log) { $Log.Add("undo $name") }; if ($undoFail) { throw "undo fail $name" } }.GetNewClosure()
-        }
-        if ($Committable) { $commit = { $box.Commits++ }.GetNewClosure() }
-        [pscustomobject]@{
-            State = $State; Phase = $Phase; Requires = $Requires; Box = $box; Undo = $undo; Commit = $commit
-            Run   = { $box.Runs++; if ($null -ne $Log) { $Log.Add($name) }; if ($fail) { throw "fail $name" } }.GetNewClosure()
-        }
-    }
-
-    function New-FakeContext ([object[]]$Checks = @(), [object[]]$Tasks = @()) {
-        $ctx = New-CheckContext -Checks $Checks -Tasks $Tasks
-        $ctx.Json = $true          # keep test output quiet
-        $ctx
-    }
 
     # Sample print job as Get-RawPrintJobs returns it (made-up printer and documents).
     function New-SampleJob ([int]$Id, [int]$Age, [string]$Status = 'Normal') {
@@ -52,142 +22,6 @@ BeforeAll {
         Set-Content -LiteralPath $p -Value 'spool data'
         (Get-Item -LiteralPath $p).LastWriteTimeUtc = [DateTime]::UtcNow.AddMinutes(-$AgeMinutes)
         $p
-    }
-}
-
-# ---------------------------------------------------------------------------
-# Engine (from the powershell-check-script template, with this script's states)
-# ---------------------------------------------------------------------------
-Describe 'Engine: Preflight' {
-    It 'sets exactly the bits whose check passed and blocks on a missing one' {
-        $ctx = New-FakeContext -Checks @(
-            (New-FakeCheck SpoolerServiceFound Preflight $true), (New-FakeCheck SpoolDirFound Preflight $false))
-        { Invoke-Preflight $ctx } | Should -Throw '*Preflight blocked*SpoolDirFound*'
-        $ctx.State | Should -Be ([State]::SpoolerServiceFound)
-    }
-    It 'does not block on a failed optional check' {
-        $ctx = New-FakeContext -Checks @(
-            (New-FakeCheck SpoolerServiceFound Preflight $true), (New-FakeCheck SpoolerWasRunning Preflight $false -Optional))
-        { Invoke-Preflight $ctx } | Should -Not -Throw
-    }
-    It 'records a throwing check as error' {
-        $ctx = New-FakeContext -Checks @(New-FakeCheck SpoolerServiceFound Preflight $true -Throws)
-        { Invoke-Preflight $ctx } | Should -Throw
-        $ctx.Errors['SpoolerServiceFound'] | Should -Be 'boom'
-    }
-    It 'with -PreflightOnly runs no task and no later check' {
-        $task = New-FakeTask QuarantineReady Prepare
-        $post = New-FakeCheck SpoolerIsRunning Post $true
-        $ctx  = New-FakeContext -Checks @((New-FakeCheck SpoolerServiceFound Preflight $true), $post) -Tasks @($task)
-        $null = Invoke-Main $ctx -PreflightOnly
-        $ctx.ExitCode   | Should -Be 0
-        $task.Box.Runs  | Should -Be 0
-        $post.Box.Calls | Should -Be 0
-    }
-}
-
-Describe 'Engine: Prepare' {
-    It 'runs the tasks first, then the Prepare checks' {
-        $log = [System.Collections.Generic.List[string]]::new()
-        $chk = New-FakeCheck QuarantineWritable Prepare $true
-        $ctx = New-FakeContext -Checks @($chk) -Tasks @(New-FakeTask QuarantineReady Prepare -Log $log)
-        Invoke-Prepare $ctx
-        $log           | Should -Be @('QuarantineReady')
-        $chk.Box.Calls | Should -Be 1
-        $ctx.State     | Should -Be ([State]'QuarantineReady, QuarantineWritable')
-    }
-    It 'refuses a task whose Requires mask is not set' {
-        $task = New-FakeTask StuckJobsCleared Prepare -Requires QuarantineReady
-        $ctx  = New-FakeContext -Tasks @($task)
-        { Invoke-Prepare $ctx } | Should -Throw '*StuckJobsCleared blocked*QuarantineReady*'
-        $task.Box.Runs | Should -Be 0
-    }
-    It 'a failing Prepare check stops before Execute (exit 20)' {
-        $exec = New-FakeTask StuckJobsCleared Execute
-        $ctx  = New-FakeContext -Checks @(New-FakeCheck QuarantineWritable Prepare $false) -Tasks @($exec)
-        $null = Invoke-Main $ctx
-        $ctx.ExitCode  | Should -Be 20
-        $exec.Box.Runs | Should -Be 0
-    }
-}
-
-Describe 'Engine: Execute and Post' {
-    It 'runs all Execute tasks in order, then the Post checks (exit 0)' {
-        $log = [System.Collections.Generic.List[string]]::new()
-        $ctx = New-FakeContext -Checks @(New-FakeCheck SpoolerIsRunning Post $true) -Tasks @(
-            (New-FakeTask StartTypeAuto Execute -Log $log), (New-FakeTask SpoolerHealthy Execute -Log $log))
-        $null = Invoke-Main $ctx
-        $log          | Should -Be @('StartTypeAuto', 'SpoolerHealthy')
-        $ctx.ExitCode | Should -Be 0
-    }
-    It 'stops at a failing task but still runs the Post checks (exit 30)' {
-        $next = New-FakeTask SpoolerHealthy Execute
-        $post = New-FakeCheck SpoolerIsRunning Post $false
-        $ctx  = New-FakeContext -Checks @($post) -Tasks @((New-FakeTask StartTypeAuto Execute -Fails), $next)
-        $null = Invoke-Main $ctx
-        $ctx.ExitCode   | Should -Be 30
-        $next.Box.Runs  | Should -Be 0
-        $post.Box.Calls | Should -Be 1
-    }
-    It 'a failing Post check gives exit 40' {
-        $ctx  = New-FakeContext -Checks @(New-FakeCheck NoStuckJobs Post $false) -Tasks @(New-FakeTask StuckJobsCleared Execute)
-        $null = Invoke-Main $ctx
-        $ctx.ExitCode | Should -Be 40
-    }
-}
-
-Describe 'Engine: Rollback and Commit' {
-    It 'undoes every task that ran, newest first, including the failed one (exit 30)' {
-        $log = [System.Collections.Generic.List[string]]::new()
-        $ctx = New-FakeContext -Tasks @(
-            (New-FakeTask QuarantineReady Prepare -Undoable -Log $log),
-            (New-FakeTask StuckJobsCleared Execute -Undoable -Fails -Log $log))
-        $null = Invoke-Main $ctx
-        $log          | Should -Be @('QuarantineReady', 'StuckJobsCleared', 'undo StuckJobsCleared', 'undo QuarantineReady')
-        $ctx.ExitCode | Should -Be 30
-        $ctx.State    | Should -Be ([State]::None)
-    }
-    It 'does not undo a task that was blocked and never ran (exit 20)' {
-        $blocked = New-FakeTask QuarantineReady Prepare -Requires SpoolDirFound -Undoable
-        $ctx  = New-FakeContext -Tasks @($blocked)
-        $null = Invoke-Main $ctx
-        $ctx.ExitCode      | Should -Be 20
-        $blocked.Box.Undos | Should -Be 0
-    }
-    It 'a failed Post check rolls back too (exit 40)' {
-        $t    = New-FakeTask StuckJobsCleared Execute -Undoable
-        $ctx  = New-FakeContext -Checks @(New-FakeCheck NoStuckJobs Post $false) -Tasks @($t)
-        $null = Invoke-Main $ctx
-        $ctx.ExitCode | Should -Be 40
-        $t.Box.Undos  | Should -Be 1
-    }
-    It 'keeps rolling back when an Undo fails and adds 5 to the exit code (35)' {
-        $older = New-FakeTask QuarantineReady Prepare -Undoable
-        $ctx   = New-FakeContext -Tasks @($older, (New-FakeTask StuckJobsCleared Execute -UndoFails -Fails))
-        $null  = Invoke-Main $ctx
-        $ctx.ExitCode                     | Should -Be 35
-        $older.Box.Undos                  | Should -Be 1
-        $ctx.Rollback['StuckJobsCleared'] | Should -BeLike 'FAILED*'
-    }
-    It 'marks a task without Undo as KEEP' {
-        $ctx  = New-FakeContext -Tasks @((New-FakeTask QuarantineReady Prepare), (New-FakeTask SpoolerHealthy Execute -Fails))
-        $null = Invoke-Main $ctx
-        $ctx.Rollback['QuarantineReady'] | Should -Be 'KEEP'
-        $ctx.ExitCode                    | Should -Be 30
-    }
-    It 'with -NoRollback keeps all changes' {
-        $t    = New-FakeTask QuarantineReady Prepare -Undoable
-        $ctx  = New-FakeContext -Tasks @($t, (New-FakeTask SpoolerHealthy Execute -Fails))
-        $null = Invoke-Main $ctx -NoRollback
-        $t.Box.Undos | Should -Be 0
-    }
-    It 'runs Commit only when everything passed, and no Undo' {
-        $t    = New-FakeTask QuarantineReady Prepare -Undoable -Committable
-        $ctx  = New-FakeContext -Tasks @($t)
-        $null = Invoke-Main $ctx
-        $ctx.ExitCode  | Should -Be 0
-        $t.Box.Commits | Should -Be 1
-        $t.Box.Undos   | Should -Be 0
     }
 }
 
@@ -232,28 +66,20 @@ Describe 'Select-SpoolFiles' {
     }
 }
 
-Describe 'Notification and messages' {
-    It 'notifies every repair' {
-        Test-ShouldNotify @{ exitCode = 0 } @{ exitCode = 0; repairs = @('spooler restarted (Stopped)') } | Should -BeTrue
-    }
-    It 'notifies a first failure, but not the same failure again' {
-        Test-ShouldNotify $null          @{ exitCode = 40; repairs = @() } | Should -BeTrue
-        Test-ShouldNotify @{ exitCode = 40 } @{ exitCode = 40; repairs = @() } | Should -BeFalse
-    }
-    It 'notifies the recovery from a failure, but not a quiet OK' {
-        Test-ShouldNotify @{ exitCode = 40 } @{ exitCode = 0; repairs = @() } | Should -BeTrue
-        Test-ShouldNotify @{ exitCode = 0 }  @{ exitCode = 0; repairs = @() } | Should -BeFalse
-        Test-ShouldNotify $null              @{ exitCode = 0; repairs = @() } | Should -BeFalse
-    }
-    It 'formats OK, repaired and failed runs' {
-        Format-RunMessage @{ exitCode = 0; repairs = @() } | Should -Be 'Spooler OK'
-        Format-RunMessage @{ exitCode = 0; repairs = @('a', 'b') } | Should -Be 'Repaired: a; b'
-        Format-RunMessage @{ exitCode = 40; step = 'Post'; error = 'x'; repairs = @() } | Should -Be 'FAILED in Post (exit 40): x'
-    }
+Describe 'Small helpers' {
     It 'maps CIM start modes back to Set-Service start types' {
         ConvertTo-StartupType 'Auto'     | Should -Be 'Automatic'
         ConvertTo-StartupType 'Manual'   | Should -Be 'Manual'
         ConvertTo-StartupType 'Disabled' | Should -Be 'Disabled'
+    }
+    It 'stores the monitor settings in the task arguments, the notify URL only when given' {
+        Get-TaskArguments 60 5 30 '' | Should -Be @('-MaxJobAgeMinutes', 60, '-ErrorGraceMinutes', 5, '-KeepDays', 30)
+        @(Get-TaskArguments 60 5 30 'https://notify.example.invalid/t')[-2..-1] | Should -Be @('-NotifyUrl', 'https://notify.example.invalid/t')
+    }
+    It 'has every state the PCWatch.Core installer needs' {
+        { New-PCWatchInstallContext -StateType ([State]) -Name 'SpoolerWatch' -ScriptPath $PSCommandPath `
+            -DataDir (Join-Path $TestDrive 'install-check') } | Should -Not -Throw
+        { New-PCWatchUninstallContext -StateType ([State]) -Name 'SpoolerWatch' } | Should -Not -Throw
     }
 }
 
@@ -267,8 +93,10 @@ Describe 'Monitor run (fake spooler)' {
         $script:data  = Join-Path $TestDrive ('data-'  + [guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Path $script:spool | Out-Null
 
-        Mock Test-IsWindows   { $true }
-        Mock Test-IsAdmin     { $true }
+        Mock -ModuleName PCWatch.Core Test-PCWatchWindows { $true }
+        Mock -ModuleName PCWatch.Core Test-PCWatchAdmin   { $true }
+        Mock -ModuleName PCWatch.Core Write-PCWatchEvent {}
+        Mock -ModuleName PCWatch.Core Send-PCWatchNotification {}
         Mock Test-PrintModule { $true }
         Mock Get-SpoolDir     { $script:spool }
         Mock Get-SpoolerInfo  { [pscustomobject]@{ Exists = $true; State = $script:sys.State; StartMode = $script:sys.StartMode } }
@@ -287,7 +115,7 @@ Describe 'Monitor run (fake spooler)' {
     It 'a healthy spooler: all green, nothing repaired, no quarantine left behind' {
         $ctx  = New-ScriptContext -Data $script:data -MaxAge 60 -Grace 5
         $ctx.Json = $true
-        $null = Invoke-Main $ctx
+        $null = Invoke-PCWatchRun $ctx
         $ctx.ExitCode      | Should -Be 0
         $ctx.Repairs.Count | Should -Be 0
         Should -Invoke Restart-Spooler -Times 0 -Exactly
@@ -299,7 +127,7 @@ Describe 'Monitor run (fake spooler)' {
         $script:sys.State = 'Stopped'
         $ctx  = New-ScriptContext -Data $script:data
         $ctx.Json = $true
-        $null = Invoke-Main $ctx
+        $null = Invoke-PCWatchRun $ctx
         $ctx.ExitCode | Should -Be 0
         $ctx.Repairs  | Should -Contain 'spooler restarted (Stopped)'
         Should -Invoke Restart-Spooler -Times 1 -Exactly
@@ -309,7 +137,7 @@ Describe 'Monitor run (fake spooler)' {
         $script:sys.Responds = $false
         $ctx  = New-ScriptContext -Data $script:data
         $ctx.Json = $true
-        $null = Invoke-Main $ctx
+        $null = Invoke-PCWatchRun $ctx
         $ctx.ExitCode | Should -Be 0
         $ctx.Repairs  | Should -Contain 'spooler restarted (not responding)'
     }
@@ -319,7 +147,7 @@ Describe 'Monitor run (fake spooler)' {
         $script:sys.State     = 'Stopped'
         $ctx  = New-ScriptContext -Data $script:data
         $ctx.Json = $true
-        $null = Invoke-Main $ctx
+        $null = Invoke-PCWatchRun $ctx
         $ctx.ExitCode        | Should -Be 0
         $script:sys.StartMode | Should -Be 'Auto'
         $ctx.Repairs         | Should -Contain 'start type Disabled -> Automatic'
@@ -336,7 +164,7 @@ Describe 'Monitor run (fake spooler)' {
         }
         $ctx  = New-ScriptContext -Data $script:data -MaxAge 60 -Grace 5
         $ctx.Json = $true
-        $null = Invoke-Main $ctx
+        $null = Invoke-PCWatchRun $ctx
         $ctx.ExitCode | Should -Be 0
         Join-Path $script:spool '00012.SPL' | Should -Not -Exist
         Join-Path $script:spool '00013.SPL' | Should -Exist
@@ -356,7 +184,7 @@ Describe 'Monitor run (fake spooler)' {
         }
         $ctx  = New-ScriptContext -Data $script:data
         $ctx.Json = $true
-        $null = Invoke-Main $ctx
+        $null = Invoke-PCWatchRun $ctx
         $ctx.ExitCode                     | Should -Be 30
         $ctx.Rollback['SpoolerHealthy']   | Should -Be 'KEEP'
         $ctx.Rollback['StuckJobsCleared'] | Should -Be 'UNDONE'
@@ -364,10 +192,10 @@ Describe 'Monitor run (fake spooler)' {
     }
 
     It 'not on Windows: stops in Preflight (exit 10) and touches nothing' {
-        Mock Test-IsWindows { $false }
+        Mock -ModuleName PCWatch.Core Test-PCWatchWindows { $false }
         $ctx  = New-ScriptContext -Data $script:data
         $ctx.Json = $true
-        $null = Invoke-Main $ctx
+        $null = Invoke-PCWatchRun $ctx
         $ctx.ExitCode | Should -Be 10
         Should -Invoke Stop-Spooler         -Times 0 -Exactly
         Should -Invoke Restart-Spooler      -Times 0 -Exactly
@@ -378,63 +206,32 @@ Describe 'Monitor run (fake spooler)' {
         $script:sys.State = 'Stopped'
         $ctx  = New-ScriptContext -Data $script:data
         $ctx.Json = $true
-        $null = Invoke-Main $ctx -WhatIf
+        $null = Invoke-PCWatchRun $ctx -WhatIf
         Should -Invoke Restart-Spooler -Times 0 -Exactly
         $script:sys.State | Should -Be 'Stopped'
     }
-}
 
-Describe 'After a monitor run (status, event log, notification)' {
-    BeforeAll {
-        # A context as Invoke-Main leaves it behind after a run.
-        function New-DoneContext ([int]$Exit, [string[]]$Repairs) {
-            $ctx = New-CheckContext -Checks @() -Tasks @()
-            $ctx.Json     = $true
-            $ctx.ExitCode = $Exit
-            $ctx.Repairs  = [System.Collections.Generic.List[string]]::new()
-            foreach ($r in $Repairs) { $ctx.Repairs.Add($r) }
-            $ctx.Cfg = @{ DataDir = $script:data }
-            if ($Exit -ne 0) { $ctx.Step = 'Post'; $ctx.Errors['_step'] = 'Post blocked' }
-            $ctx
-        }
+    It 'a whole run as the scheduled task does it: status as SpoolerWatch, repair in event log and notified' {
+        $script:sys.State = 'Stopped'
+        $ctx  = New-ScriptContext -Data $script:data
+        $null = Invoke-PCWatchScript -Context $ctx -Name 'SpoolerWatch' -Version $script:Version -DataDir $script:data `
+                    -NotifyUrl 'https://notify.example.invalid/topic' -OkText 'Spooler OK' -HousekeepFolders 'logs', 'quarantine' -Json
+        $ctx.ExitCode | Should -Be 0
+        $last = Get-Content -LiteralPath (Join-Path $script:data 'last.json') -Raw | ConvertFrom-Json
+        $last.script  | Should -Be 'SpoolerWatch'
+        $last.version | Should -Be $script:Version
+        @($last.repairs) | Should -Be @('spooler restarted (Stopped)')
+        Should -Invoke -ModuleName PCWatch.Core Write-PCWatchEvent -Times 1 -Exactly -ParameterFilter {
+            $Source -eq 'SpoolerWatch' -and $Type -eq 'Warning' -and $Id -eq 1001 -and $Text -eq 'Repaired: spooler restarted (Stopped)' }
+        Should -Invoke -ModuleName PCWatch.Core Send-PCWatchNotification -Times 1 -Exactly
     }
 
-    BeforeEach {
-        $script:data = Join-Path $TestDrive ('data-' + [guid]::NewGuid().ToString('N'))
-        New-Item -ItemType Directory -Path $script:data | Out-Null
-        Mock Write-SpoolerEvent {}
-        Mock Send-Notification  {}
-        $NotifyUrl = 'https://notify.example.invalid/topic'
-        $KeepDays  = 30
-    }
-
-    It 'writes one JSON line per run and last.json' {
-        Complete-MonitorRun (New-DoneContext 0 @())
-        Complete-MonitorRun (New-DoneContext 0 @())
-        $lines = @(Get-ChildItem -LiteralPath (Join-Path $script:data 'logs') -Filter 'status-*.jsonl' |
-                   Get-Content)
-        $lines.Count | Should -Be 2
-        ($lines[0] | ConvertFrom-Json).exitCode | Should -Be 0
-        Join-Path $script:data 'last.json'     | Should -Exist
-        Join-Path $script:data 'last.json.tmp' | Should -Not -Exist
-    }
-
-    It 'a repair goes to the event log as warning and is notified' {
-        Complete-MonitorRun (New-DoneContext 0 @('spooler restarted (Stopped)'))
-        Should -Invoke Write-SpoolerEvent -Times 1 -Exactly -ParameterFilter { $Type -eq 'Warning' -and $Id -eq 1001 }
-        Should -Invoke Send-Notification  -Times 1 -Exactly
-    }
-
-    It 'the same failure twice is logged twice but notified once' {
-        Complete-MonitorRun (New-DoneContext 40 @())
-        Complete-MonitorRun (New-DoneContext 40 @())
-        Should -Invoke Write-SpoolerEvent -Times 2 -Exactly -ParameterFilter { $Type -eq 'Error' }
-        Should -Invoke Send-Notification  -Times 1 -Exactly
-    }
-
-    It 'without -NotifyUrl nothing is sent' {
-        $NotifyUrl = ''
-        Complete-MonitorRun (New-DoneContext 40 @())
-        Should -Invoke Send-Notification -Times 0 -Exactly
+    It 'a healthy run reports Spooler OK and sends nothing' {
+        $ctx  = New-ScriptContext -Data $script:data
+        $null = Invoke-PCWatchScript -Context $ctx -Name 'SpoolerWatch' -DataDir $script:data `
+                    -NotifyUrl 'https://notify.example.invalid/topic' -OkText 'Spooler OK' -Json
+        (Get-Content -LiteralPath (Join-Path $script:data 'last.json') -Raw | ConvertFrom-Json).exitCode | Should -Be 0
+        Should -Invoke -ModuleName PCWatch.Core Send-PCWatchNotification -Times 0 -Exactly
+        Should -Invoke -ModuleName PCWatch.Core Write-PCWatchEvent       -Times 0 -Exactly
     }
 }
