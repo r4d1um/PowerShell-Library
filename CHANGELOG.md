@@ -32,6 +32,23 @@ a script's version is `$script:Version` at the top of the script, the module's v
 - Findings go to the event log (ID 1003) on every run and are notified only when they change.
 - Reads Chromium JSON with keys that differ only in case on 5.1 and 7.
 
+## UpdateWatch
+
+### 1.0.0 - 2026-12-04
+
+- First release: watches Windows Update as a scheduled task (SYSTEM, every 6 hours and at
+  startup). Reports no update installed for more than 40 days (definition updates do not
+  count), failed updates not installed afterwards, updates pending for more than 14 days, a
+  restart needed for updates when the PC has not restarted for more than 3 days, an active
+  pause, blocking policies (NoAutoUpdate, AUOptions 2/3, DisableWindowsUpdateAccess, WSUS) and
+  missing or disabled update services.
+- The only repair: a disabled `wuauserv`, `BITS` or `CryptSvc` gets its default start type back
+  (Undo: Disabled again); `UsoSvc` is only reported. `-NoRepair` changes nothing.
+- Every source is read on its own; one that can not be read is a finding, the run stays green.
+  The pending-update search runs in a job with a 150 s timeout and can be skipped with `-NoSearch`.
+- Pester 5 tests against a fake PC with fake update history and pending updates in
+  `tests/fixtures`.
+
 ## SpoolerWatch
 
 ### 1.1.0 - 2026-12-03
