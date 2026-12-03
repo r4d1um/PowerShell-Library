@@ -18,17 +18,25 @@ BeforeAll {
     $script:CU11     = '2026-11 Cumulative Update for Windows 11 Version 24H2 for x64-based Systems (KB5099911)'
     $script:CU09     = '2026-09 Cumulative Update for Windows 11 Version 24H2 for x64-based Systems (KB5099711)'
 
+    # A JSON array from tests/fixtures as a list of objects. Windows PowerShell 5.1's
+    # ConvertFrom-Json writes a whole array as ONE object to the pipeline, so it is assigned
+    # first and enumerated with foreach, never piped on directly.
+    function Read-FixtureArray ([string]$File) {
+        $parsed = Get-Content -LiteralPath (Join-Path $script:Fixtures $File) -Raw | ConvertFrom-Json
+        @(foreach ($e in @($parsed)) { $e })
+    }
+
     # Update history as Get-UpdateHistory returns it.
     function Read-HistoryFixture ([string]$File) {
-        @(Get-Content -LiteralPath (Join-Path $script:Fixtures $File) -Raw | ConvertFrom-Json | ForEach-Object {
-            [pscustomobject]@{ Title = [string]$_.title; DateUtc = ConvertTo-UtcDate $_.dateUtc; Result = [int]$_.result; HResult = [int]$_.hresult }
+        @(foreach ($e in Read-FixtureArray $File) {
+            [pscustomobject]@{ Title = [string]$e.title; DateUtc = ConvertTo-UtcDate $e.dateUtc; Result = [int]$e.result; HResult = [int]$e.hresult }
         })
     }
 
     # Pending updates as Get-PendingUpdates returns them.
     function Read-PendingFixture ([string]$File = 'pending.json') {
-        @(Get-Content -LiteralPath (Join-Path $script:Fixtures $File) -Raw | ConvertFrom-Json | ForEach-Object {
-            [pscustomobject]@{ Title = [string]$_.title; ReleasedUtc = ConvertTo-UtcDate $_.releasedUtc; Downloaded = [bool]$_.downloaded }
+        @(foreach ($e in Read-FixtureArray $File) {
+            [pscustomobject]@{ Title = [string]$e.title; ReleasedUtc = ConvertTo-UtcDate $e.releasedUtc; Downloaded = [bool]$e.downloaded }
         })
     }
 
