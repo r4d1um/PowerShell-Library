@@ -1,0 +1,15 @@
+{
+  "extensions": {
+    "settings": {
+      "ponmlkjihgfedcbaponmlkjihgfedcba": {
+        "location": 3,
+        "state": 1,
+        "from_webstore": false,
+        "path": "ponmlkjihgfedcbaponmlkjihgfedcba\\1.0_0"
+      }
+    }
+  },
+  "protection": {
+    "macs": {}
+  }
+}

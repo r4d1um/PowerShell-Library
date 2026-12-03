@@ -1,0 +1,65 @@
+{
+  "homepage": "https://start.example.org/",
+  "homepage_is_newtabpage": false,
+  "session": {
+    "restore_on_startup": 4,
+    "startup_urls": [
+      "https://start.example.org/",
+      "https://mail.example.org/"
+    ]
+  },
+  "default_search_provider_data": {
+    "template_url_data": {
+      "short_name": "Example Search",
+      "keyword": "example.org",
+      "url": "https://search.example.org/?q={searchTerms}"
+    }
+  },
+  "profile": {
+    "name": "Person 1",
+    "content_settings": {
+      "exceptions": {
+        "notifications": {
+          "https://news.example.com:443,*": {
+            "last_modified": "13370000000000000",
+            "setting": 1
+          },
+          "https://blocked.example.net:443,*": {
+            "last_modified": "13370000000000000",
+            "setting": 2
+          }
+        }
+      }
+    }
+  },
+  "extensions": {
+    "settings": {
+      "abcdefghijklmnopabcdefghijklmnop": {
+        "location": 1,
+        "state": 1,
+        "from_webstore": true,
+        "manifest": {
+          "name": "Password Helper",
+          "version": "2.1.0"
+        }
+      },
+      "cccccccccccccccccccccccccccccccc": {
+        "location": 5,
+        "state": 1,
+        "manifest": {
+          "name": "Built-in Viewer",
+          "version": "1"
+        }
+      },
+      "dddddddddddddddddddddddddddddddd": {
+        "location": 1,
+        "state": 0,
+        "from_webstore": true,
+        "manifest": {
+          "name": "Old Notes",
+          "version": "0.3"
+        }
+      }
+    }
+  }
+}

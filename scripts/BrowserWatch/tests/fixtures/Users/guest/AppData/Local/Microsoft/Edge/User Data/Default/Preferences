@@ -1,0 +1,28 @@
+{
+  "profile": {
+    "content_settings": {
+      "exceptions": {
+        "notifications": {
+          "https://prize-winner.example:443,*": {
+            "setting": 1
+          }
+        }
+      }
+    }
+  },
+  "extensions": {
+    "settings": {
+      "ffffffffffffffffffffffffffffffff": {
+        "location": 1,
+        "from_webstore": false,
+        "disable_reasons": [
+          1
+        ],
+        "manifest": {
+          "name": "Shopping Buddy",
+          "version": "1.2"
+        }
+      }
+    }
+  }
+}
