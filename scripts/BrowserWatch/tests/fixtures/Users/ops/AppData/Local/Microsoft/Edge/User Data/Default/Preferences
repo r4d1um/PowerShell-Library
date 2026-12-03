@@ -1,0 +1,18 @@
+{
+  "extensions": {
+    "settings": {
+      "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee": {
+        "location": 1,
+        "from_webstore": false,
+        "disable_reasons": [],
+        "manifest": {
+          "name": "Reader Mode Plus",
+          "version": "4.0"
+        }
+      }
+    }
+  },
+  "profile": {
+    "name": "Profile 1"
+  }
+}

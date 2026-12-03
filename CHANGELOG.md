@@ -19,6 +19,19 @@ a script's version is `$script:Version` at the top of the script, the module's v
   has its own copy.
 - CI also checks ASCII-only sources and the module manifest.
 
+## BrowserWatch
+
+### 1.0.0 - 2026-12-04
+
+- First release: reports changes to Chrome and Edge of every user on the PC - extensions,
+  sites allowed to send notifications, homepage, startup pages, default search engine and
+  machine-wide browser policies - against an accepted baseline. Changes nothing.
+- First run creates the baseline and reports everything suspicious on its own (extensions
+  not installed by a user, notification permissions, policies); `-AcceptCurrent` accepts the
+  current state.
+- Findings go to the event log (ID 1003) on every run and are notified only when they change.
+- Reads Chromium JSON with keys that differ only in case on 5.1 and 7.
+
 ## SpoolerWatch
 
 ### 1.1.0 - 2026-12-03

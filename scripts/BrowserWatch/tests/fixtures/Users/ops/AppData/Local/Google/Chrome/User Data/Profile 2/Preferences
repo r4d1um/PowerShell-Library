@@ -1,0 +1,6 @@
+{
+  "homepage_is_newtabpage": true,
+  "session": { "restore_on_startup": 1 },
+  "translate_accepted_count": { "Accept": 1, "accept": 2 },
+  "profile": { "name": "Person 2" }
+}

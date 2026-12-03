@@ -8,6 +8,7 @@ own README and Pester tests; what they share is the module
 
 | Script | What it does |
 |---|---|
+| [BrowserWatch](scripts/BrowserWatch/) | Scheduled task that reports new extensions, notification permissions, homepage, search engine and policy changes in Chrome and Edge of every user. Changes nothing. |
 | [SpoolerWatch](scripts/SpoolerWatch/) | Scheduled task that keeps the print spooler running: restarts a stopped or hung spooler, clears stuck print jobs, logs, writes to the event log and can send a push message. |
 
 | Module | What it does |
