@@ -277,9 +277,11 @@ Get-ScheduledTaskInfo -TaskName SpoolerWatch
   (Pester 5). They run against a fake spooler and a spool folder in Pester's `TestDrive`;
   nothing touches a real spooler, so they run on Linux and macOS too.
 
+From the repository root (the pinned test tools are installed once into `.tools/`, see the
+[repository README](../../README.md#test-tools-are-pinned-and-cached)):
+
 ```powershell
-Install-Module Pester -MinimumVersion 5.5.0 -Scope CurrentUser
-Install-Module PSScriptAnalyzer -Scope CurrentUser
+. ./tools/Install-TestTools.ps1
 Invoke-Pester -Path scripts/SpoolerWatch -Output Detailed
 Invoke-ScriptAnalyzer -Path scripts/SpoolerWatch/Invoke-SpoolerWatch.ps1 -Settings ./PSScriptAnalyzerSettings.psd1
 ```

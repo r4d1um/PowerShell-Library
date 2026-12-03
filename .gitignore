@@ -1,0 +1,5 @@
+# Test tools installed by tools/Install-TestTools.ps1 (cached by CI, never committed)
+.tools/
+# Pester / coverage output
+testResults.xml
+coverage.xml

@@ -7,11 +7,13 @@ on:
     branches: [main]
     paths:
       - 'scripts/**'
+      - 'tools/**'
       - 'PSScriptAnalyzerSettings.psd1'
       - '.github/workflows/powershell.yml'
   pull_request:
     paths:
       - 'scripts/**'
+      - 'tools/**'
       - 'PSScriptAnalyzerSettings.psd1'
       - '.github/workflows/powershell.yml'
   workflow_dispatch:
@@ -44,22 +46,23 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Install Pester and PSScriptAnalyzer
-        run: |
-          $ErrorActionPreference = 'Stop'
-          if ($PSVersionTable.PSVersion.Major -lt 6) {
-            Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force -Scope CurrentUser | Out-Null
-          }
-          Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
-          Install-Module Pester -MinimumVersion 5.5.0 -Force -SkipPublisherCheck -Scope CurrentUser
-          Install-Module PSScriptAnalyzer -Force -Scope CurrentUser
-          Get-Module -ListAvailable Pester, PSScriptAnalyzer | Sort-Object Version -Descending |
-            Select-Object -First 2 Name, Version | Format-Table -AutoSize
+      # Pinned modules live in .tools/Modules; the cache key is the hash of the pin file,
+      # so they are downloaded once per OS and version change, not on every run.
+      - name: Cache test tools
+        uses: actions/cache@v5
+        with:
+          path: .tools
+          key: test-tools-${{ runner.os }}-${{ hashFiles('tools/test-tools.psd1') }}
+
+      - name: Install missing test tools
+        run: ./tools/Install-TestTools.ps1
 
       - name: PSScriptAnalyzer
         run: |
           $ErrorActionPreference = 'Stop'
-          $scripts = Get-ChildItem -Path scripts -Recurse -Filter '*.ps1' |
+          $pin = (Import-PowerShellDataFile tools/test-tools.psd1).Modules | Where-Object Name -eq 'PSScriptAnalyzer'
+          Import-Module PSScriptAnalyzer -RequiredVersion $pin.Version
+          $scripts = Get-ChildItem -Path scripts, tools -Recurse -Filter '*.ps1' |
             Where-Object { $_.FullName -notmatch '[\\/]tests[\\/]' }
           $found = @($scripts | ForEach-Object {
             Invoke-ScriptAnalyzer -Path $_.FullName -Settings ./PSScriptAnalyzerSettings.psd1 })
@@ -70,7 +73,8 @@ jobs:
       - name: Pester
         run: |
           $ErrorActionPreference = 'Stop'
-          Import-Module Pester -MinimumVersion 5.5.0
+          $pin = (Import-PowerShellDataFile tools/test-tools.psd1).Modules | Where-Object Name -eq 'Pester'
+          Import-Module Pester -RequiredVersion $pin.Version
           $config = New-PesterConfiguration
           $config.Run.Path = 'scripts'
           $config.Run.Exit = $true
