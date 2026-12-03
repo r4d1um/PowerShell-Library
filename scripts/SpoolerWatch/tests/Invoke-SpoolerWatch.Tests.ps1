@@ -26,12 +26,12 @@ BeforeAll {
         $undo     = $null
         $commit   = $null
         if ($Undoable -or $UndoFails) {
-            $undo = { $box.Undos++; if ($Log) { $Log.Add("undo $name") }; if ($undoFail) { throw "undo fail $name" } }.GetNewClosure()
+            $undo = { $box.Undos++; if ($null -ne $Log) { $Log.Add("undo $name") }; if ($undoFail) { throw "undo fail $name" } }.GetNewClosure()
         }
         if ($Committable) { $commit = { $box.Commits++ }.GetNewClosure() }
         [pscustomobject]@{
             State = $State; Phase = $Phase; Requires = $Requires; Box = $box; Undo = $undo; Commit = $commit
-            Run   = { $box.Runs++; if ($Log) { $Log.Add($name) }; if ($fail) { throw "fail $name" } }.GetNewClosure()
+            Run   = { $box.Runs++; if ($null -ne $Log) { $Log.Add($name) }; if ($fail) { throw "fail $name" } }.GetNewClosure()
         }
     }
 
