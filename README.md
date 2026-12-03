@@ -33,11 +33,20 @@ every push and pull request that touches a script:
   (every excluded rule is explained there),
 - **Pester 5** on Windows PowerShell 5.1 (Windows) and PowerShell 7 (Linux).
 
-Run the same locally:
+### Test tools are pinned and cached
+
+The tool versions are pinned in [`tools/test-tools.psd1`](tools/test-tools.psd1).
+[`tools/Install-TestTools.ps1`](tools/Install-TestTools.ps1) saves exactly those versions
+into `.tools/Modules` (git-ignored) and only downloads what is missing there. CI caches
+`.tools` with the hash of the pin file as key, so the modules are downloaded once per OS
+and then restored from the cache; installing them on every run took over 3 minutes on
+Windows PowerShell 5.1. To update a tool, change its version in the pin file - the next run
+fills a new cache.
+
+Run the same locally (the first run downloads, later runs reuse `.tools`):
 
 ```powershell
-Install-Module Pester -MinimumVersion 5.5.0 -Scope CurrentUser
-Install-Module PSScriptAnalyzer -Scope CurrentUser
+. ./tools/Install-TestTools.ps1          # dot-source: puts .tools/Modules on PSModulePath
 Invoke-ScriptAnalyzer -Path scripts -Recurse -Settings ./PSScriptAnalyzerSettings.psd1
 Invoke-Pester -Path scripts -Output Detailed
 ```

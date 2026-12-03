@@ -14,4 +14,5 @@ a script's version is `$script:Version` at the top of the script.
 - Reports: transcript and JSON status lines per run, Application event log (IDs 1001/1002),
   optional push message via `-NotifyUrl` (repairs and status changes only).
 - `-Install` / `-Uninstall`, locks the install folder down to SYSTEM and Administrators.
-- Pester 5 tests against a fake spooler; CI on Windows PowerShell 5.1 and PowerShell 7.
+- Pester 5 tests against a fake spooler; CI on Windows PowerShell 5.1 and PowerShell 7
+  with pinned, cached test tools (`tools/Install-TestTools.ps1`).
