@@ -1,0 +1,11 @@
+[
+  { "id": 41,   "provider": "Microsoft-Windows-Kernel-Power", "timeUtc": "2026-11-20T09:00:04Z", "data": { "BugcheckCode": "0", "BugcheckParameter1": "0x0", "SleepInProgress": "0", "PowerButtonTimestamp": "0" } },
+  { "id": 6008, "provider": "EventLog",                       "timeUtc": "2026-11-20T09:00:09Z", "data": { "param1": "08:12:40", "param2": "2026-11-20" } },
+  { "id": 41,   "provider": "Microsoft-Windows-Kernel-Power", "timeUtc": "2026-11-27T18:31:02Z", "data": { "BugcheckCode": "0", "BugcheckParameter1": "0x0", "SleepInProgress": "0", "PowerButtonTimestamp": "0" } },
+  { "id": 6008, "provider": "EventLog",                       "timeUtc": "2026-11-27T18:31:05Z", "data": { "param1": "17:58:11", "param2": "2026-11-27" } },
+  { "id": 41,   "provider": "Microsoft-Windows-Kernel-Power", "timeUtc": "2026-11-29T07:45:10Z", "data": { "BugcheckCode": "159", "BugcheckParameter1": "0x3", "SleepInProgress": "0", "PowerButtonTimestamp": "0" } },
+  { "id": 6008, "provider": "EventLog",                       "timeUtc": "2026-11-29T07:45:12Z", "data": { "param1": "07:41:50", "param2": "2026-11-29" } },
+  { "id": 1001, "provider": "Microsoft-Windows-WER-SystemErrorReporting", "timeUtc": "2026-11-29T07:47:40Z", "data": { "param1": "0x0000009f (0x0000000000000003, 0xffffc00000001000, 0xffffc00000002000, 0xffffc00000003000)", "param2": "C:\\Windows\\MEMORY.DMP", "param3": "00000000-0000-4000-8000-000000000001" } },
+  { "id": 41,   "provider": "Microsoft-Windows-Kernel-Power", "timeUtc": "2026-11-30T21:10:00Z", "data": { "BugcheckCode": "0", "BugcheckParameter1": "0x0", "SleepInProgress": "0", "PowerButtonTimestamp": "134088617943000000" } },
+  { "id": 1001, "provider": "Microsoft-Windows-Wininit",      "timeUtc": "2026-11-30T22:00:00Z", "data": { "param1": "0x00000001" } }
+]

@@ -32,6 +32,20 @@ a script's version is `$script:Version` at the top of the script, the module's v
 - Findings go to the event log (ID 1003) on every run and are notified only when they change.
 - Reads Chromium JSON with keys that differ only in case on 5.1 and 7.
 
+## RebootWatch
+
+### 1.0.0 - 2026-12-04
+
+- First release: reports unplanned restarts of the last 7 days as a scheduled task (SYSTEM,
+  every 6 hours and at startup) - bluescreens with their stop code, unexpected shutdowns and a
+  held power button, from Kernel-Power 41, EventLog 6008 and BugCheck 1001 (events of one
+  restart give one finding) - plus Windows not restarted for more than 14 days (with a hint
+  when Fast Startup is the reason) and a restart other programs wait for (pending file
+  operations, an installation, a new computer name) after more than 3 days.
+- Changes nothing. A restart needed for Windows updates stays with UpdateWatch.
+- Every source is read on its own; one that can not be read is a finding, the run stays green.
+- Pester 5 tests against a fake PC with fake System log events in `tests/fixtures`.
+
 ## UpdateWatch
 
 ### 1.0.0 - 2026-12-04

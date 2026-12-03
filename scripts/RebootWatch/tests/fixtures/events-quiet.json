@@ -1,0 +1,4 @@
+[
+  { "id": 41,   "provider": "Microsoft-Windows-Kernel-Power", "timeUtc": "2026-10-01T06:15:00Z", "data": { "BugcheckCode": "0", "BugcheckParameter1": "0x0", "SleepInProgress": "0", "PowerButtonTimestamp": "0" } },
+  { "id": 1001, "provider": "Microsoft-Windows-Wininit",      "timeUtc": "2026-11-30T22:00:00Z", "data": { "param1": "0x00000001" } }
+]
