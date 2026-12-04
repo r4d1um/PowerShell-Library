@@ -1,0 +1,26 @@
+[
+  {
+    "name": "C:",
+    "label": "System",
+    "fileSystem": "NTFS",
+    "serial": "1A2B3C4D",
+    "size": 255465615360,
+    "free": 8589934592
+  },
+  {
+    "name": "D:",
+    "label": "Data",
+    "fileSystem": "NTFS",
+    "serial": "5E6F7A8B",
+    "size": 4000787030016,
+    "free": 161061273600
+  },
+  {
+    "name": "E:",
+    "label": "",
+    "fileSystem": "NTFS",
+    "serial": "9C0D1E2F",
+    "size": 536870912000,
+    "free": 2147483648
+  }
+]

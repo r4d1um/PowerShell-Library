@@ -47,6 +47,26 @@ a script's version is `$script:Version` at the top of the script, the module's v
 - Findings go to the event log (ID 1003) on every run and are notified only when they change.
 - Reads Chromium JSON with keys that differ only in case on 5.1 and 7.
 
+## DiskSpaceWatch
+
+### 1.0.0 - 2026-12-04
+
+- First release: watches the free space of every local fixed drive as a scheduled task (SYSTEM,
+  every hour and at startup). A drive is low below the larger of `-MinFreeGB` (10) and
+  `-MinFreePercent` (5 %) of its size; the system drive below `-SystemMinFreeGB` (20).
+  `-ExcludeDrives` leaves out drives that are meant to be full.
+- Trend: every run adds the free space to `history.json` in the data folder (14 days, written
+  under a temporary name and renamed); a drive that is full within `-FullWithinDays` (7) at the
+  rate of the last 7 days is reported before it is low.
+- When the system drive is low, names the known space users over 1 GB (Recycle Bin,
+  `Windows.old`, Windows Update downloads, Delivery Optimization cache, temporary files, memory
+  dumps, hibernation file).
+- The only repair, only when the system drive is low: temporary files older than 7 days
+  (Windows, SYSTEM, every user profile) and the Delivery Optimization cache are deleted, as Disk
+  Cleanup and Storage Sense do; counted only when space was freed, no Undo. `-NoRepair` deletes
+  nothing.
+- Pester 5 tests against a fake PC with drives and trend files in `tests/fixtures`.
+
 ## NetWatch
 
 ### 1.0.0 - 2026-12-04
