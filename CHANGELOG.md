@@ -19,6 +19,21 @@ a script's version is `$script:Version` at the top of the script, the module's v
   has its own copy.
 - CI also checks ASCII-only sources and the module manifest.
 
+## AudioWatch
+
+### 1.0.0 - 2026-12-04
+
+- First release: watches the sound as a scheduled task (SYSTEM, every hour and at startup).
+  Reports missing, disabled or stopped audio services (`Audiosrv`, `AudioEndpointBuilder`),
+  no sound hardware or a Device Manager problem of a sound device (in plain words, with the
+  code), no playback device or none active (with every disabled and unplugged one), and a
+  muted or almost silent default playback device (Core Audio API via `Add-Type`).
+- The only repair: a disabled audio service gets its default start type back (Undo: Disabled
+  again) and a stopped one is started, endpoint builder first; counted only when the service
+  runs afterwards. `-NoRepair` changes nothing.
+- Every source is read on its own; one that can not be read is a finding, the run stays green.
+- Pester 5 tests against a fake PC with playback and sound devices in `tests/fixtures`.
+
 ## BrowserWatch
 
 ### 1.0.0 - 2026-12-04
