@@ -1,0 +1,8 @@
+[
+  { "name": "Ethernet", "description": "Example Gigabit Network Connection", "guid": "{00000000-0000-0000-0000-0000000000E1}",
+    "kind": "Ethernet", "status": "Up", "dhcp": true,
+    "ipv4": ["169.254.17.80"], "gateways": [], "staticDns": [] },
+  { "name": "Wi-Fi", "description": "Example Wireless-AC Adapter", "guid": "{00000000-0000-0000-0000-0000000000A1}",
+    "kind": "Wi-Fi", "status": "Disconnected", "dhcp": true,
+    "ipv4": [], "gateways": [], "staticDns": [] }
+]

@@ -1,0 +1,5 @@
+[
+  { "name": "Ethernet", "description": "Example Gigabit Network Connection", "guid": "{00000000-0000-0000-0000-0000000000E1}",
+    "kind": "Ethernet", "status": "Up", "dhcp": true,
+    "ipv4": ["192.0.2.23"], "gateways": ["192.0.2.1"], "staticDns": ["198.51.100.53", "198.51.100.54"] }
+]
