@@ -9,6 +9,7 @@ own README and Pester tests; what they share is the module
 | Script | What it does |
 |---|---|
 | [BrowserWatch](scripts/BrowserWatch/) | Scheduled task that reports new extensions, notification permissions, homepage, search engine and policy changes in Chrome and Edge of every user. Changes nothing. |
+| [NetWatch](scripts/NetWatch/) | Scheduled task that reports a lost network or internet connection (adapter, address, router, DNS, internet) and redirections (DNS servers set by hand, hosts file, proxy). Renews a missing DHCP address and clears the DNS cache when that helps. |
 | [RebootWatch](scripts/RebootWatch/) | Scheduled task that reports bluescreens, unexpected shutdowns, a PC not restarted for weeks (Fast Startup) and restarts programs wait for. Changes nothing. |
 | [SpoolerWatch](scripts/SpoolerWatch/) | Scheduled task that keeps the print spooler running: restarts a stopped or hung spooler, clears stuck print jobs, logs, writes to the event log and can send a push message. |
 | [UpdateWatch](scripts/UpdateWatch/) | Scheduled task that reports when Windows Update stops working: no update for weeks, failed or long-pending updates, overdue restart, pause and blocking policies. Sets disabled update services back to their default start type. |

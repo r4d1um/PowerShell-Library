@@ -32,6 +32,23 @@ a script's version is `$script:Version` at the top of the script, the module's v
 - Findings go to the event log (ID 1003) on every run and are notified only when they change.
 - Reads Chromium JSON with keys that differ only in case on 5.1 and 7.
 
+## NetWatch
+
+### 1.0.0 - 2026-12-04
+
+- First release: watches the network connection as a scheduled task (SYSTEM, every hour and at
+  startup). Reports no connected adapter (with disabled adapters), a connected adapter without
+  an address from DHCP or without a default gateway, and no internet - naming the first thing
+  that fails: the router, DNS or the router's internet connection - with the probes Windows
+  itself uses (`msftconnecttest.com`, `dns.msftncsi.com`).
+- Reports redirections: a login page or proxy instead of the test page, a wrong DNS answer, DNS
+  servers set by hand (unless in `-AllowedDnsServers`), hosts file entries and proxies of
+  logged-on users.
+- Two repairs, only counted when they helped: DHCP renewal of a connected adapter without an
+  address, clearing the DNS cache when name resolution fails. `-NoRepair` changes nothing.
+- Every source is read on its own; one that can not be read is a finding, the run stays green.
+- Pester 5 tests against a fake PC with adapters and hosts files in `tests/fixtures`.
+
 ## RebootWatch
 
 ### 1.0.0 - 2026-12-04
