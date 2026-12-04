@@ -78,6 +78,26 @@ a script's version is `$script:Version` at the top of the script, the module's v
 - Every source is read on its own; one that can not be read is a finding, the run stays green.
 - Pester 5 tests against a fake PC with fake System log events in `tests/fixtures`.
 
+## TimeWatch
+
+### 1.0.0 - 2026-12-04
+
+- First release: watches the clock as a scheduled task (SYSTEM, every hour and at startup).
+  Compares it with a time server (`-TimeServer`, default `time.windows.com`) by its own SNTP
+  request, so nothing depends on the language of `w32tm`; refuses answers that can not be
+  trusted. Reports a clock off by more than `-MaxOffsetSeconds` (default 60), and says so when
+  that is more than Windows Time corrects by itself.
+- Reports a disabled Windows Time service, "Set time automatically" switched off (`NoSync`), no
+  time server set, the weekly `SynchronizeTime` task disabled (outside a domain), another time
+  zone than `-ExpectedTimeZone` and clock corrections of an hour or more in the last 7 days
+  (hint to an empty mainboard battery).
+- Two repairs, only counted when they helped: a disabled Windows Time gets its default start
+  type back (Manual; Undo: Disabled again), a wrong clock is set by Windows Time
+  (`w32tm /resync /rediscover`). `-NoRepair` changes nothing.
+- Every source is read on its own; one that can not be read is a finding, the run stays green.
+- Pester 5 tests against a fake PC with Windows Time settings and clock changes in
+  `tests/fixtures` and real SNTP packets.
+
 ## UpdateWatch
 
 ### 1.0.0 - 2026-12-04

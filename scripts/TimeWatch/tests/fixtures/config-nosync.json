@@ -1,0 +1,1 @@
+{ "type": "NoSync", "ntpServer": "time.windows.com,0x9", "maxPos": 54000, "maxNeg": 54000 }
