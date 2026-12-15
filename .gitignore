@@ -3,3 +3,4 @@
 # Pester / coverage output
 testResults.xml
 coverage.xml
+/dist/

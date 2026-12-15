@@ -4,7 +4,18 @@ All notable changes, per script. Versions follow [Semantic Versioning](https://s
 a script's version is `$script:Version` at the top of the script, the module's version is
 `ModuleVersion` in its manifest.
 
+## PowerShell-Library
+
+### 1.0.0 - 2026-12-15
+
+- First combined ZIP with all nine scripts, PCWatch.Core, documentation,
+  tests, version inventory and SHA-256 checksums.
+
 ## BackupWatch
+
+### 1.0.1 - 2026-12-15
+
+- Use the shared script version convention for the report and bundle inventory.
 
 ### 1.0.0 - 2026-12-15
 

@@ -6,6 +6,11 @@ on:
   push:
     branches: [main]
     paths:
+      - 'VERSION'
+      - 'AGENTS.md'
+      - 'LICENSE'
+      - 'CHANGELOG.md'
+      - 'README.md'
       - 'scripts/**'
       - 'modules/**'
       - 'tools/**'
@@ -13,6 +18,11 @@ on:
       - '.github/workflows/powershell.yml'
   pull_request:
     paths:
+      - 'VERSION'
+      - 'AGENTS.md'
+      - 'LICENSE'
+      - 'CHANGELOG.md'
+      - 'README.md'
       - 'scripts/**'
       - 'modules/**'
       - 'tools/**'
@@ -92,3 +102,60 @@ jobs:
           $config.Run.Exit = $true
           $config.Output.Verbosity = 'Detailed'
           Invoke-Pester -Configuration $config
+
+  bundle:
+    name: Verify version and build bundle
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.build.outputs.version }}
+      publish: ${{ steps.build.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: build
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [[ -n "$BASE" && ! "$BASE" =~ ^0+$ ]]; then
+            args=(--base "$BASE")
+            if ! git diff --quiet "$BASE" HEAD -- VERSION; then
+              echo 'publish=true' >> "$GITHUB_OUTPUT"
+            fi
+          fi
+          python3 tools/release.py "${args[@]}"
+          echo "version=$(cat VERSION)" >> "$GITHUB_OUTPUT"
+          (cd dist && sha256sum --check *.zip.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PowerShell-Library-${{ steps.build.outputs.version }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: Publish tested release
+    needs: [test, bundle]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.bundle.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: PowerShell-Library-${{ needs.bundle.outputs.version }}
+          path: dist
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.bundle.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum --check *.zip.sha256
+          gh release create "v$VERSION" "PowerShell-Library-$VERSION.zip" "PowerShell-Library-$VERSION.zip.sha256" \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "PowerShell-Library $VERSION" --generate-notes

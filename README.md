@@ -42,6 +42,21 @@ behave alike:
   `%ProgramData%\PCWatch\<Script>`, a folder only SYSTEM and Administrators can change.
 - Windows PowerShell 5.1 and PowerShell 7; ASCII-only source files.
 
+## Releases
+
+Download the PowerShell-Library ZIP and its matching .sha256 file from
+GitHub Releases. Compare the digest with Get-FileHash -Algorithm SHA256,
+then extract the entire folder to a short local path. Keep scripts and
+modules together. Read the selected script's README before running it.
+Extracting the bundle installs nothing.
+
+VERSION tracks the bundle independently of individual components.
+MANIFEST.json in the ZIP lists versions and SHA-256 digests of the payload.
+For a local build run `python tools/release.py` from a Git checkout with
+Python 3.10+ and Git. Output goes to dist. See AGENTS.md for bump rules.
+Pull requests build a preview. After Windows and Linux tests pass, pushes
+to main with a new VERSION publish the ZIP and checksum as a GitHub Release.
+
 ## Tests and CI
 
 The workflow [`.github/workflows/powershell.yml`](.github/workflows/powershell.yml) runs on
@@ -80,7 +95,7 @@ Invoke-Pester -Path modules, scripts -Output Detailed
 3. No secrets, host names, IP addresses, user names or other personal data in code, docs,
    tests or sample output - this repository is public. Settings like notification URLs are
    parameters, never defaults.
-4. Add a line to the table above and an entry to [CHANGELOG.md](CHANGELOG.md).
+4. Follow [the version rules](AGENTS.md). Add a line to the table above and an entry to [CHANGELOG.md](CHANGELOG.md).
 
 ## Disclaimer
 
