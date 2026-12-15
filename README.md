@@ -9,6 +9,7 @@ own README and Pester tests; what they share is the module
 | Script | What it does |
 |---|---|
 | [AudioWatch](scripts/AudioWatch/) | Scheduled task that reports no sound: audio services, missing or broken sound drivers, no active speakers or headphones, muted or almost silent default device. Starts stopped audio services and sets disabled ones back to Automatic. |
+| [BackupWatch](scripts/BackupWatch/) | On-demand, read-only Acronis and SMB diagnostics with live checks and a redacted JSON report. |
 | [BrowserWatch](scripts/BrowserWatch/) | Scheduled task that reports new extensions, notification permissions, homepage, search engine and policy changes in Chrome and Edge of every user. Changes nothing. |
 | [DiskSpaceWatch](scripts/DiskSpaceWatch/) | Scheduled task that reports drives that are (almost) full or fill up within days, and what takes the space on a full system drive. Deletes temporary files older than 7 days and the Delivery Optimization cache when the system drive is low. |
 | [NetWatch](scripts/NetWatch/) | Scheduled task that reports a lost network or internet connection (adapter, address, router, DNS, internet) and redirections (DNS servers set by hand, hosts file, proxy). Renews a missing DHCP address and clears the DNS cache when that helps. |
