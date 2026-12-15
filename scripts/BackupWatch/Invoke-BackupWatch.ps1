@@ -15,6 +15,7 @@ param(
     [ValidateRange(1,600)][int]$IntervalSeconds = 30,
     [string]$Report, [switch]$Json, [switch]$PreflightOnly, [switch]$NoRollback
 )
+$script:Version = '1.0.1'
 Import-Module (Join-Path $PSScriptRoot '../../modules/PCWatch.Core/PCWatch.Core.psd1') -ErrorAction Stop
 
 [Flags()] enum BackupState {
@@ -249,7 +250,7 @@ function Invoke-BackupDiagnostic {
     $only = $PreflightOnly -or $WhatIfPreference
     $null = Invoke-PCWatchRun -Ctx $ctx -PreflightOnly:$only -NoRollback:$NoRollback -WhatIf:$WhatIfPreference
     $result = [ordered]@{
-        Version='1.0.0'; PreflightOnly=$only; ExitCode=$ctx.ExitCode
+        Version=$script:Version; PreflightOnly=$only; ExitCode=$ctx.ExitCode
         Mask=[long]$ctx.State; Days=$Days; Checks=$rows.ToArray()
     }
     if ($windows -and $Report -and !$WhatIfPreference -and !$PreflightOnly) {
