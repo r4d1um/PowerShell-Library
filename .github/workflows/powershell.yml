@@ -29,13 +29,18 @@ on:
       - 'PSScriptAnalyzerSettings.psd1'
       - '.github/workflows/powershell.yml'
   workflow_dispatch:
+    inputs:
+      publish_missing:
+        description: Publish the current VERSION if its tag and release are missing (main only)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
   group: powershell-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   test:
@@ -118,17 +123,24 @@ jobs:
         shell: bash
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          REQUESTED: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_missing) }}
         run: |
           set -euo pipefail
           args=()
           if [[ -n "$BASE" && ! "$BASE" =~ ^0+$ ]]; then
             args=(--base "$BASE")
-            if ! git diff --quiet "$BASE" HEAD -- VERSION; then
+          fi
+          python3 tools/release.py "${args[@]}"
+          version=$(cat VERSION)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          # A previous main run may have been cancelled after the VERSION bump.
+          if [[ "$GITHUB_REF" == refs/heads/main && "$REQUESTED" == true ]]; then
+            if git show-ref --verify --quiet "refs/tags/v$version"; then
+              echo "Tag v$version already exists. Leaving it unchanged."
+            else
               echo 'publish=true' >> "$GITHUB_OUTPUT"
             fi
           fi
-          python3 tools/release.py "${args[@]}"
-          echo "version=$(cat VERSION)" >> "$GITHUB_OUTPUT"
           (cd dist && sha256sum --check *.zip.sha256)
       - uses: actions/upload-artifact@v4
         with:
@@ -139,7 +151,7 @@ jobs:
   release:
     name: Publish tested release
     needs: [test, bundle]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.bundle.outputs.publish == 'true'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.bundle.outputs.publish == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -156,6 +168,13 @@ jobs:
           set -euo pipefail
           cd dist
           sha256sum --check *.zip.sha256
+          # Check remote state again after tests. Never replace an existing release.
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/tags?per_page=100" --jq '.[].name')
+          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
+          if grep -Fxq "v$VERSION" <<< "$tags" || grep -Fxq "v$VERSION" <<< "$releases"; then
+            echo "Tag or release v$VERSION already exists. Nothing to publish."
+            exit 0
+          fi
           gh release create "v$VERSION" "PowerShell-Library-$VERSION.zip" "PowerShell-Library-$VERSION.zip.sha256" \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "PowerShell-Library $VERSION" --generate-notes
