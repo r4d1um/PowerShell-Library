@@ -34,7 +34,7 @@ Describe 'BackupWatch' {
         $Share = '..'
         $IPv4 = 'invalid'
         $Json = $true
-        $data = Invoke-BackupDiagnostic
+        $data = Invoke-BackupDiagnostic $Server $Share $IPv4 1 1 1 $null $Json $false $false
         $data | Should -Not -Match $Server
         ($data | ConvertFrom-Json).ExitCode | Should -Be 10
         Should -Invoke Invoke-BackupProbe -Times 0
@@ -46,7 +46,7 @@ Describe 'BackupWatch' {
         $Share = 'folder'
         $IPv4 = [ipaddress]::Loopback.ToString()
         $Json = $true
-        $data = Invoke-BackupDiagnostic
+        $data = Invoke-BackupDiagnostic $Server $Share $IPv4 1 1 1 $null $Json $false $false
         $data | Should -Not -Match 'PRIVATE_MARKER'
         $data | Should -Not -Match $Server
         ($data | ConvertFrom-Json).ExitCode | Should -Be 40

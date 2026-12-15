@@ -209,6 +209,7 @@ function Read-BackupHistory ($Since, $Until) {
 }
 
 function Invoke-BackupDiagnostic {
+    param($Server, $Share, $IPv4, $Days, $Samples, $IntervalSeconds, $Report, $Json, $PreflightOnly, $NoRollback)
     $rows = [Collections.Generic.List[object]]::new()
     $until = Get-Date
     $valid = Test-BackupTarget $Server $Share $IPv4
@@ -273,6 +274,6 @@ function Invoke-BackupDiagnostic {
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
-    Invoke-BackupDiagnostic
+    Invoke-BackupDiagnostic $Server $Share $IPv4 $Days $Samples $IntervalSeconds $Report $Json $PreflightOnly $NoRollback
     exit $script:BackupExit
 }
