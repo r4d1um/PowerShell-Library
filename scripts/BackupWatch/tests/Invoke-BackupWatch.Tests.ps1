@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: MIT
+BeforeAll {
+    . (Join-Path $PSScriptRoot '../Invoke-BackupWatch.ps1')
+}
+Describe 'BackupWatch' {
+    It 'requires one share and canonical IPv4' {
+        Test-BackupTarget 'invalid' 'one\two' 'bad' | Should -BeFalse
+        Test-BackupTarget 'invalid' 'folder' ([ipaddress]::Loopback.ToString()) | Should -BeTrue
+        Test-BackupTarget 'invalid' '..' ([ipaddress]::Loopback.ToString()) | Should -BeFalse
+    }
+    It 'matches exact shares, treating punctuation literally' {
+        $key = [guid]::NewGuid().ToString()
+        Test-BackupMatch "smb://$key/f.one/" $key 'f.one' | Should -BeTrue
+        Test-BackupMatch "\\$key\f.one\item" $key 'f.one' | Should -BeTrue
+        Test-BackupMatch "nas://$key/f.one-more/" $key 'f.one' | Should -BeFalse
+    }
+    It 'keeps distinct terminal outcomes and ignores incomplete runs' {
+        Get-BackupResult 'I013C0006: done' | Should -Be Completed
+        Get-BackupResult 'W013C0001: stopped' | Should -Be Interrupted
+        Get-BackupResult 'E013C0005: failure' | Should -Be OtherFailure
+        Get-BackupResult '0x80070035' | Should -Be Unconfirmed
+        Get-BackupResult "0x80070035`nE013C0005: failure" | Should -Be NetworkPathFailed
+    }
+    It 'only pairs nearby name errors' {
+        $now = Get-Date
+        Test-BackupOverlap @(@{Id=30800;At=$now}) $now $now | Should -BeTrue
+        Test-BackupOverlap @(@{Id=30804;At=$now}) $now $now | Should -BeFalse
+        Test-BackupOverlap @(@{Id=30800;At=$now.AddSeconds(6)}) $now $now | Should -BeFalse
+    }
+    It 'does not echo invalid input or run network checks on preflight failure' {
+        Mock Test-PCWatchWindows { $true }
+        Mock Invoke-BackupProbe { throw 'unexpected probe' }
+        $Server = [guid]::NewGuid().ToString()
+        $Share = '..'
+        $IPv4 = 'invalid'
+        $Json = $true
+        $data = Invoke-BackupDiagnostic
+        $data | Should -Not -Match $Server
+        ($data | ConvertFrom-Json).ExitCode | Should -Be 10
+        Should -Invoke Invoke-BackupProbe -Times 0
+    }
+    It 'aggregates failures without copying exception details' {
+        Mock Test-PCWatchWindows { $true }
+        Mock Read-BackupHistory { throw 'PRIVATE_MARKER' }
+        $Server = [guid]::NewGuid().ToString()
+        $Share = 'folder'
+        $IPv4 = [ipaddress]::Loopback.ToString()
+        $Json = $true
+        $data = Invoke-BackupDiagnostic
+        $data | Should -Not -Match 'PRIVATE_MARKER'
+        $data | Should -Not -Match $Server
+        ($data | ConvertFrom-Json).ExitCode | Should -Be 40
+    }
+}

@@ -4,6 +4,12 @@ All notable changes, per script. Versions follow [Semantic Versioning](https://s
 a script's version is `$script:Version` at the top of the script, the module's version is
 `ModuleVersion` in its manifest.
 
+## BackupWatch
+
+### 1.0.0 - 2026-12-15
+
+- Add on-demand SMB probes, redacted Acronis run summaries and Windows event correlation.
+
 ## PCWatch.Core
 
 ### 1.0.0 - 2026-12-03
