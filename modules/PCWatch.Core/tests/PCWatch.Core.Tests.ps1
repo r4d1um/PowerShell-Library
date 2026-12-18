@@ -665,3 +665,67 @@ Describe 'Log sink: config, Send-PCWatchLog and the run record' {
         }
     }
 }
+
+Describe 'Log sink: reading back (Get-PCWatchLog, Get-PCWatchLogSource)' {
+    BeforeEach {
+        foreach ($v in 'PCWATCH_LOGSINK_URL', 'PCWATCH_LOGSINK_TOKEN', 'PCWATCH_LOGSINK_CONFIG') { Remove-Item "env:$v" -ErrorAction SilentlyContinue }
+        $script:cfg = Join-Path $TestDrive ('sink-' + [guid]::NewGuid().ToString('N') + '.json')
+        Set-Content -LiteralPath $script:cfg -Value (@{ url = 'http://sink.example.invalid/api/v1/logs/'; token = '0123456789abcdef-test'; enabled = $true } | ConvertTo-Json)
+        $script:today = [DateTime]::UtcNow.Date.ToString('yyyy-MM-dd')
+        $script:yday  = [DateTime]::UtcNow.Date.AddDays(-1).ToString('yyyy-MM-dd')
+        $script:gets = [System.Collections.Generic.List[string]]::new()
+        Mock -ModuleName PCWatch.Core Invoke-PCWatchLogGet {
+            $script:gets.Add($Url)
+            if ($Url -like '*/sources') {
+                return [pscustomobject]@{ sources = @(
+                    [pscustomobject]@{ name = 'BackupWatch'; days = @($script:yday, $script:today); bytes = 900; last_received = '2026-12-19T10:00:00Z' },
+                    [pscustomobject]@{ name = 'nas'; days = @($script:today); bytes = 100; last_received = '2026-12-19T09:00:00Z' }) }
+            }
+            $src = if ($Url -match 'source=([^&]+)') { [Uri]::UnescapeDataString($Matches[1]) } else { '' }
+            $day = if ($Url -match 'day=([0-9-]+)') { $Matches[1] } else { '' }
+            $h = if ($day -eq $script:today) { '10' } else { '08' }
+            [pscustomobject]@{ entries = @([pscustomobject]@{ received = "$($day)T$($h):00:00Z"; source = $src; host = 'PC1'; level = 'error'; message = "$src $day"; fields = [pscustomobject]@{ exitCode = 30 } }) }
+        }
+    }
+    AfterEach { foreach ($v in 'PCWATCH_LOGSINK_URL', 'PCWATCH_LOGSINK_TOKEN', 'PCWATCH_LOGSINK_CONFIG') { Remove-Item "env:$v" -ErrorAction SilentlyContinue } }
+
+    It 'lists the sources' {
+        $s = @(Get-PCWatchLogSource -ConfigPath $script:cfg)
+        $s.Count | Should -Be 2
+        $s[0].Name | Should -Be 'BackupWatch'
+        $s[0].Days.Count | Should -Be 2
+        $script:gets[0] | Should -Be 'http://sink.example.invalid/api/v1/logs/sources'
+    }
+
+    It 'reads today of every source by default, asking only for stored days' {
+        $e = @(Get-PCWatchLog -ConfigPath $script:cfg)
+        $e.Count | Should -Be 2
+        @($script:gets | Where-Object { $_ -like '*entries*' }).Count | Should -Be 2
+        $e[0].Level | Should -Be 'error'
+        $e[0].Fields.exitCode | Should -Be 30
+        $e[0].Received.Kind | Should -Be 'Utc'
+    }
+
+    It '-Days 2 adds yesterday, sorted oldest first; filters go to the receiver' {
+        $e = @(Get-PCWatchLog -Source BackupWatch -Days 2 -Level Error -Text 'disk full' -Last 50 -ConfigPath $script:cfg)
+        $e.Count | Should -Be 2
+        $e[0].Message | Should -Be "BackupWatch $($script:yday)"
+        $e[1].Message | Should -Be "BackupWatch $($script:today)"
+        $q = @($script:gets | Where-Object { $_ -like '*entries*' })[0]
+        $q | Should -Match 'source=BackupWatch&day=\d{4}-\d{2}-\d{2}&limit=50&level=error&q=disk%20full'
+    }
+
+    It 'a day nobody stored asks nothing' {
+        @(Get-PCWatchLog -Source nas -Day ([DateTime]::UtcNow.AddDays(-3)) -ConfigPath $script:cfg).Count | Should -Be 0
+        @($script:gets | Where-Object { $_ -like '*entries*' }).Count | Should -Be 0
+    }
+
+    It 'without a configured sink it says so' {
+        { Get-PCWatchLog -ConfigPath (Join-Path $TestDrive 'none.json') } | Should -Throw '*Set-PCWatchLogSink*'
+    }
+
+    It '-Url reads another receiver' {
+        $null = Get-PCWatchLogSource -Url 'http://other.example.invalid/api/v1/logs' -ConfigPath (Join-Path $TestDrive 'none.json')
+        $script:gets[0] | Should -Be 'http://other.example.invalid/api/v1/logs/sources'
+    }
+}

@@ -198,6 +198,20 @@ $batch = 1..3 | ForEach-Object { New-PCWatchLogEntry -Source 'MyScript' -Message
 Send-PCWatchLog -Entry $batch      # one request; returns the number of accepted entries
 ```
 
+Reading the entries back (from any PC with the same config, or with `-Url`):
+
+```powershell
+Get-PCWatchLogSource                                  # sources, stored days (UTC), size
+Get-PCWatchLog                                        # today, every source, oldest first
+Get-PCWatchLog -Source BackupWatch -Days 5 -Level error
+Get-PCWatchLog -Text 'disk' -Last 50 | Format-Table Received, Source, Host, Level, Message -Wrap
+```
+
+`-Days n` reads today and the n-1 days before, `-Day` one given day; each day gives its newest
+`-Last` (200, at most 2000) matching entries. `-Level` and `-Text` filter on the receiver. Each
+entry has `Received` (UTC), `Source`, `Host`, `Level`, `Message`, `Time` (the sender's), `Fields`
+and `Addr`. Only days the receiver still holds are asked for.
+
 Where the settings come from, highest first: `-Url`/`-Token` of `Send-PCWatchLog`, the
 environment variables `PCWATCH_LOGSINK_URL`/`PCWATCH_LOGSINK_TOKEN`, the config file
 (`PCWATCH_LOGSINK_CONFIG` names another one). Without any, `Send-PCWatchLog` sends nothing and
@@ -205,7 +219,8 @@ returns 0. A refused request throws in `Send-PCWatchLog`.
 
 Receiver contract: `POST <url>` with `Authorization: Bearer <token>` and a JSON array of
 `{source, host, time, level, message, fields}`; `source` is 1-64 letters, digits, `.`, `_`, `-`;
-the answer is `{"accepted": n}`.
+the answer is `{"accepted": n}`. Reading: `GET <url>/sources` and
+`GET <url>/entries?source=&day=YYYY-MM-DD[&level=][&q=][&limit=]`.
 
 ## Installer
 
@@ -253,6 +268,7 @@ the shared `PCWatch` folder above it) before it copies anything.
 | `Test-PCWatchWindows`, `Test-PCWatchAdmin`, `Write-PCWatchEvent`, `Send-PCWatchNotification` | System access. |
 | `Set-PCWatchLogSink`, `Get-PCWatchLogSink`, `Remove-PCWatchLogSink`, `Get-PCWatchLogSinkPath` | Log sink config. |
 | `Send-PCWatchLog`, `New-PCWatchLogEntry`, `Invoke-PCWatchLogPost` | Send entries to the log sink (the last one is the system access). |
+| `Get-PCWatchLog`, `Get-PCWatchLogSource`, `Invoke-PCWatchLogGet` | Read entries and sources back from the log sink (the last one is the system access). |
 
 `Get-Help <function> -Full` shows the details after `Import-Module`.
 
