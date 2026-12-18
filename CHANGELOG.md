@@ -6,6 +6,10 @@ a script's version is `$script:Version` at the top of the script, the module's v
 
 ## PowerShell-Library
 
+### 1.7.1 - 2026-12-19
+
+- BackupDoctor 1.2.1: fix a PSScriptAnalyzer finding that blocked the 1.7.0 release (1.7.0 was never published; its changes ship in 1.7.1).
+
 ### 1.7.0 - 2026-12-19
 
 - BackupDoctor 1.2.0 (service repair, crash signature, sleep verdict) and BackupWatch 1.3.0 (sleep overlap).
@@ -44,6 +48,10 @@ a script's version is `$script:Version` at the top of the script, the module's v
   tests, version inventory and SHA-256 checksums.
 
 ## BackupDoctor
+
+### 1.2.1 - 2026-12-19
+
+- Rename a parameter that shadowed the automatic variable Event (analyzer finding); no behavior change.
 
 ### 1.2.0 - 2026-12-19
 
