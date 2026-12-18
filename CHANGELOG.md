@@ -6,6 +6,10 @@ a script's version is `$script:Version` at the top of the script, the module's v
 
 ## PowerShell-Library
 
+### 1.5.0 - 2026-12-19
+
+- PCWatch.Core 1.1.0: configurable central log sink; every script sends its status line to it.
+
 ### 1.4.0 - 2026-12-19
 
 - BackupDoctor 1.1.0 and BackupWatch 1.2.0: more accurate diagnosis from the first real run.
@@ -72,6 +76,15 @@ a script's version is `$script:Version` at the top of the script, the module's v
 - Add on-demand SMB probes, redacted Acronis run summaries and Windows event correlation.
 
 ## PCWatch.Core
+
+### 1.1.0 - 2026-12-19
+
+- New: central log sink. `Set-PCWatchLogSink` (URL, token, `-Runs All|Changes`, `-Disable`/`-Enable`) writes
+  `%ProgramData%\PCWatch\logsink.json`, readable only by SYSTEM and Administrators; `Get-PCWatchLogSink` never
+  shows the token; `Remove-PCWatchLogSink`. Environment variables `PCWATCH_LOGSINK_URL`/`_TOKEN`/`_CONFIG` override it.
+- New: `Send-PCWatchLog` (one message or a batch from `New-PCWatchLogEntry`, JSON POST with a bearer token).
+- `Complete-PCWatchRun` sends every run's status line to the log sink when one is configured (level from the
+  result); a failing receiver only warns.
 
 ### 1.0.0 - 2026-12-03
 
