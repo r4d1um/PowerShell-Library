@@ -6,6 +6,10 @@ a script's version is `$script:Version` at the top of the script, the module's v
 
 ## PowerShell-Library
 
+### 1.4.0 - 2026-12-19
+
+- BackupDoctor 1.1.0 and BackupWatch 1.2.0: more accurate diagnosis from the first real run.
+
 ### 1.3.0 - 2026-12-19
 
 - New script BackupDoctor 1.0.0: guided Acronis and SMB diagnosis.
@@ -29,6 +33,12 @@ a script's version is `$script:Version` at the top of the script, the module's v
 
 ## BackupDoctor
 
+### 1.1.0 - 2026-12-19
+
+- A share that this Windows account cannot open is only a hint unless sign-in errors were logged (Acronis uses its own sign-in).
+- New: failed backups with "network path not found" while the NAS is healthy and the PC sleeps or wakes often are named as the likely cause, with actions.
+- Name the stopped Acronis service; stronger crash hint; the live-probe line no longer counts history rows.
+
 ### 1.0.0 - 2026-12-19
 
 - New: one guided run that reads the Acronis logs, finds the target, probes the share and gives a plain-language diagnosis with next steps; double-click launcher; report without private data.
@@ -40,6 +50,10 @@ a script's version is `$script:Version` at the top of the script, the module's v
 - New: on-demand, read-only Acronis log check with run timeline, success bar, error code table, findings and verdict; redacted JSON report.
 
 ## BackupWatch
+
+### 1.2.0 - 2026-12-19
+
+- Name which Acronis service is not running or missing (fixed service names).
 
 ### 1.1.0 - 2026-12-19
 
