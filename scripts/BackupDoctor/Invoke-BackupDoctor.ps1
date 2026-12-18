@@ -45,7 +45,7 @@ param(
     [ValidateRange(1,600)][int]$IntervalSeconds = 20,
     [string]$ReportDir, [switch]$Yes, [switch]$Json, [switch]$PreflightOnly, [switch]$NoRollback
 )
-$script:Version = '1.0.0'
+$script:Version = '1.1.0'
 Import-Module (Join-Path $PSScriptRoot '../../modules/PCWatch.Core/PCWatch.Core.psd1') -ErrorAction Stop
 
 [Flags()] enum DoctorState {
@@ -138,10 +138,18 @@ function Get-BackupDiagnosis ($Acronis, $Backup) {
             'Either the NAS got a new address or the name is outdated. Check the NAS address in the router.',
             'Give the NAS a fixed address and flush the name cache: ipconfig /flushdns.')
     }
+    $authEvents = (Get-DoctorCount (Get-DoctorRows $Backup 'SMB authentication / 31001')) -gt 0
+    $authCodes = @(Get-DoctorRows $Acronis 'Error 0x8007052E').Count + @(Get-DoctorRows $Acronis 'Error 0x80070005').Count
     if ($shareFail -and $portOk) {
-        & $add 'PROBLEM' 'The port answers, but this account cannot open the share.' @(
-            'Check the share name and the user name and password saved in Acronis for this destination.',
-            'Check on the NAS that this user may read and write the share.')
+        if ($authEvents -or $authCodes) {
+            & $add 'PROBLEM' 'The port answers, but the account cannot open the share, and sign-in errors were logged.' @(
+                'Check the user name and password saved in Acronis for this destination.',
+                'Check on the NAS that this user may read and write the share.')
+        } else {
+            & $add 'HINT' 'This Windows account cannot open the share (Acronis uses its own saved sign-in, so this alone proves nothing).' @(
+                'Open the NAS share in the Explorer. If it opens without a password question, check the sign-in saved in Acronis.',
+                'If Windows asks for a password there, that is normal when only Acronis knows it: no action needed.')
+        }
     }
     if ((Get-DoctorCount (Get-DoctorRows $Backup 'SMB authentication / 31001')) -gt 0) {
         & $add 'PROBLEM' 'Windows logged sign-in failures to the NAS (event 31001).' @(
@@ -155,16 +163,26 @@ function Get-BackupDiagnosis ($Acronis, $Backup) {
         & $add 'HINT' 'Windows logged dropped connections to the NAS (event 30804).' @(
             'The NAS or the network cut the connection during a transfer: see the standby and cable advice above.')
     }
-    if ((Get-DoctorCount (Get-DoctorRows $Backup 'Power transitions / PC')) -gt 0) {
+    $sleepCount = (Get-DoctorCount (Get-DoctorRows $Backup 'Power transitions / PC / 42')) + (Get-DoctorCount (Get-DoctorRows $Backup 'Power transitions / PC / 506'))
+    $networkErrors = @(Get-DoctorRows $Acronis 'Error 0x80070035').Count -gt 0
+    if ($sleepCount -gt 0 -and $networkErrors -and $portOk -and !$portFail) {
+        & $add 'PROBLEM' 'The NAS is fine, but the PC sleeps or wakes often, and the backups fail with "network path not found". Most likely they run while the PC sleeps or just wakes up.' @(
+            'Settings > System > Power: set Sleep to "Never" while plugged in, at least around the backup time.',
+            'In Acronis, look at the backup schedule: start the backup when the PC is on, and run missed backups at the next start.',
+            'Network adapter in Device Manager > Power Management: untick "Allow the computer to turn off this device".')
+    } elseif ($sleepCount -gt 0) {
         & $add 'HINT' 'The PC went to sleep or woke up during this period.' @(
             'A backup that runs while the PC sleeps fails. Set Sleep to "Never" while plugged in, or schedule the backup for when the PC is on.')
     }
-    if (@(Get-DoctorRows $Backup 'Scheduler and managed service' | Where-Object Status -eq 'FAIL').Count) {
-        & $add 'PROBLEM' 'An Acronis service is not running.' @(
-            'Start "Acronis Scheduler2 Service" and "Acronis Managed Machine Service" in Services (services.msc), or restart the PC.')
+    $stopped = @(Get-DoctorRows $Backup 'Service not running / ') + @(Get-DoctorRows $Backup 'Service not found / ')
+    if (@(Get-DoctorRows $Backup 'Scheduler and managed service' | Where-Object Status -eq 'FAIL').Count -or $stopped.Count) {
+        $which = ($stopped | ForEach-Object { ($_.Check -split ' / ')[-1] }) -join ', '
+        $what = if ($which) { "An Acronis service is not running ($which)." } else { 'An Acronis service is not running.' }
+        & $add 'PROBLEM' $what @(
+            'Start the stopped service in Services (services.msc), or restart the PC. If it stops again, see the crash hint.')
     }
     if ((Get-DoctorCount (Get-DoctorRows $Backup 'Acronis service crashes')) -gt 0) {
-        & $add 'HINT' 'The Acronis service crashed in this period.' @('Update Acronis True Image; if it keeps crashing, contact Acronis support.')
+        & $add 'HINT' 'The Acronis service crashed in this period (event 1000). A crashed service stays stopped and the next backup then fails.' @('Update Acronis True Image; if it keeps crashing, repair the installation or contact Acronis support.')
     }
 
     if ($Acronis) {
@@ -176,7 +194,7 @@ function Get-BackupDiagnosis ($Acronis, $Backup) {
                 '0x80070070' { & $add 'PROBLEM' 'Acronis logs show the destination is full (0x80070070).' @('Free space on the NAS or shorten how many backup versions Acronis keeps.') }
             }
         }
-        if (@(Get-DoctorRows $Acronis 'Error 0x80070035').Count -and !@($out | Where-Object { $_.Title -like '*0x80070035*' }).Count) {
+        if (@(Get-DoctorRows $Acronis 'Error 0x80070035').Count -and !@($out | Where-Object { $_.Title -like '*0x80070035*' -or $_.Title -like '*sleeps or wakes often*' }).Count) {
             & $add 'HINT' 'Acronis logs blame the network path (0x80070035); the live probes did not reproduce it.' @(
                 'The problem comes and goes. Run again with more probes (-Samples 10) at the time the backup usually runs.')
         }
@@ -190,7 +208,8 @@ function Get-BackupDiagnosis ($Acronis, $Backup) {
         & $add 'OK' 'No problem found in these checks.' @(
             'If backups still fail, run again around the time the backup usually runs, with more probes (-Samples 10).')
     }
-    return $out.ToArray()
+    # Problems first, then hints, each group in the order the rules found them.
+    return @(@($out | Where-Object Level -eq 'PROBLEM') + @($out | Where-Object Level -eq 'HINT') + @($out | Where-Object Level -eq 'OK'))
 }
 
 function Get-DoctorVerdict ($Diagnosis) {
@@ -225,9 +244,13 @@ function Write-DoctorScreen ($Diagnosis, $Verdict, $Acronis, $Backup) {
         Write-Host ('  Acronis: {0} runs, {1} ok, {2} failed, {3} interrupted' -f $s.Runs, $s.Completed, $s.Failed, $s.Interrupted) -ForegroundColor Gray
     }
     if ($Backup -and $Backup.Checks) {
-        $ok = @($Backup.Checks | Where-Object Status -eq 'PASS').Count
-        $bad = @($Backup.Checks | Where-Object Status -eq 'FAIL').Count
-        Write-Host ('  Network: {0} checks passed, {1} failed' -f $ok, $bad) -ForegroundColor Gray
+        $live = @($Backup.Checks)
+        $first = 0
+        for ($i = 0; $i -lt $live.Count; $i++) { if ($live[$i].Check -like 'Sample *') { $first = $i; break } }
+        $live = @($live | Select-Object -Skip $first | Where-Object { $_.Check -notlike 'Sample *' })
+        $ok = @($live | Where-Object Status -eq 'PASS').Count
+        $bad = @($live | Where-Object Status -eq 'FAIL').Count
+        Write-Host ('  Live probes: {0} passed, {1} failed' -f $ok, $bad) -ForegroundColor Gray
     }
     $n = 0
     foreach ($d in $Diagnosis) {

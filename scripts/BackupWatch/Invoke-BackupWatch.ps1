@@ -15,7 +15,7 @@ param(
     [ValidateRange(1,600)][int]$IntervalSeconds = 30,
     [string]$Report, [switch]$Json, [switch]$PreflightOnly, [switch]$NoRollback
 )
-$script:Version = '1.1.0'
+$script:Version = '1.2.0'
 Import-Module (Join-Path $PSScriptRoot '../../modules/PCWatch.Core/PCWatch.Core.psd1') -ErrorAction Stop
 
 [Flags()] enum BackupState {
@@ -277,8 +277,15 @@ function Invoke-BackupDiagnostic {
             $summary.History = !@($rows | Where-Object { $_.Status -in @('FAIL','SKIP','WARN') }).Count
             $before = $rows.Count
             try {
-                $services = @(Get-Service -Name 'AcrSch2Svc','mmsminisrv' -ErrorAction Stop | Where-Object Status -eq Running)
-                Add-BackupRow 'Scheduler and managed service running' (Get-BackupStatus ($services.Count -eq 2)) $services.Count
+                $wanted = @('AcrSch2Svc','mmsminisrv')
+                $up = 0
+                foreach ($svc in $wanted) {
+                    $found = @(Get-Service -Name $svc -ErrorAction SilentlyContinue)
+                    if (!$found.Count) { Add-BackupRow "Service not found / $svc" WARN 0 }
+                    elseif ($found[0].Status -ne 'Running') { Add-BackupRow "Service not running / $svc" WARN 0 }
+                    else { $up++ }
+                }
+                Add-BackupRow 'Scheduler and managed service running' (Get-BackupStatus ($up -eq $wanted.Count)) $up
             } catch { Add-BackupRow 'Service query unavailable' WARN 0 }
             for ($i=1; $i -le $Samples; $i++) {
                 if ($i -gt 1) { Start-Sleep -Seconds $IntervalSeconds }

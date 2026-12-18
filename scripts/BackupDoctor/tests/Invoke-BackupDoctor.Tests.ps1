@@ -81,4 +81,21 @@ Describe 'BackupDoctor' {
         $b = New-Rows @(@('Name resolution', 'FAIL', 0), @('TCP 445 / supplied IPv4', 'PASS', 1))
         (@(Get-BackupDiagnosis $null $b).Title -join '|') | Should -Match 'cannot be resolved'
     }
+    It 'does not blame the account without sign-in evidence, and finds sleep as cause' {
+        $b = New-Rows @(
+            @('Name resolution', 'PASS', 3), @('TCP 445 / supplied IPv4', 'PASS', 1), @('Share metadata / current account', 'FAIL', 1),
+            @('Power transitions / PC / 506', 'INFO', 118), @('Power transitions / PC / 42', 'INFO', 9),
+            @('Service not running / AcrSch2Svc', 'WARN', 0), @('Scheduler and managed service running', 'FAIL', 1))
+        $a = New-Rows @(@('Error 0x80070035: network path not found', 'WARN', 14))
+        $d = @(Get-BackupDiagnosis $a $b)
+        $t = $d.Title -join '|'
+        $t | Should -Not -Match 'sign-in errors were logged'
+        $t | Should -Match 'Windows account cannot open'
+        ($d | Where-Object Title -like '*sleeps or wakes often*').Level | Should -Be 'PROBLEM'
+        $t | Should -Match 'not running \(AcrSch2Svc\)'
+    }
+    It 'still blames the account when sign-in errors exist' {
+        $b = New-Rows @(@('TCP 445 / supplied IPv4', 'PASS', 1), @('Share metadata / current account', 'FAIL', 1), @('SMB authentication / 31001', 'WARN', 2))
+        (@(Get-BackupDiagnosis $null $b).Title -join '|') | Should -Match 'sign-in errors were logged'
+    }
 }
