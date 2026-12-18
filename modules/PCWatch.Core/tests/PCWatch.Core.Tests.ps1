@@ -519,6 +519,8 @@ Describe 'Log sink: config, Send-PCWatchLog and the run record' {
     BeforeAll {
         $script:tok = '0123456789abcdef-test-token'
         function Write-Sink ([string]$Path, [hashtable]$Cfg) { Set-Content -LiteralPath $Path -Value ($Cfg | ConvertTo-Json -Compress) }
+        # the entries of a JSON array; Windows PowerShell 5.1 returns the array as one object, so enumerate it
+        function ConvertFrom-JsonArray ([string]$Json) { $o = $Json | ConvertFrom-Json; @($o | ForEach-Object { $_ }) }
     }
 
     BeforeEach {
@@ -527,7 +529,7 @@ Describe 'Log sink: config, Send-PCWatchLog and the run record' {
         $script:posts = [System.Collections.Generic.List[object]]::new()
         Mock -ModuleName PCWatch.Core Invoke-PCWatchLogPost {
             $script:posts.Add([pscustomobject]@{ Url = $Url; Token = $Token; Json = $Json; TimeoutSec = $TimeoutSec })
-            [pscustomobject]@{ accepted = @($Json | ConvertFrom-Json).Count }
+            [pscustomobject]@{ accepted = @(ConvertFrom-JsonArray $Json).Count }
         }
     }
 
@@ -574,7 +576,7 @@ Describe 'Log sink: config, Send-PCWatchLog and the run record' {
         $p = $script:posts[0]
         $p.Token      | Should -Be $script:tok
         $p.TimeoutSec | Should -Be 7
-        $e = @($p.Json | ConvertFrom-Json)
+        $e = @(ConvertFrom-JsonArray $p.Json)
         $e.Count        | Should -Be 1
         $e[0].source    | Should -Be 'MyScript'
         $e[0].level     | Should -Be 'warning'
@@ -628,13 +630,13 @@ Describe 'Log sink: config, Send-PCWatchLog and the run record' {
             Complete-PCWatchRun -Ctx $ok -Name 'FakeWatch' -Version '9.9.9' -DataDir $script:data -OkText 'Fake OK'
             Complete-PCWatchRun -Ctx $bad -Name 'FakeWatch' -Version '9.9.9' -DataDir $script:data -OkText 'Fake OK'
             $script:posts.Count | Should -Be 3
-            $first = @($script:posts[0].Json | ConvertFrom-Json)[0]
+            $first = (ConvertFrom-JsonArray $script:posts[0].Json)[0]
             $first.source          | Should -Be 'FakeWatch'
             $first.level           | Should -Be 'info'
             $first.message         | Should -Be 'Fake OK'
             $first.fields.version  | Should -Be '9.9.9'
             $first.fields.exitCode | Should -Be 0
-            $last = @($script:posts[2].Json | ConvertFrom-Json)[0]
+            $last = (ConvertFrom-JsonArray $script:posts[2].Json)[0]
             $last.level   | Should -Be 'error'
             $last.message | Should -Match 'FAILED in Post'
         }
@@ -646,7 +648,7 @@ Describe 'Log sink: config, Send-PCWatchLog and the run record' {
             Complete-PCWatchRun -Ctx $found -Name 'FakeWatch' -DataDir $script:data
             Complete-PCWatchRun -Ctx $found -Name 'FakeWatch' -DataDir $script:data
             $script:posts.Count | Should -Be 1
-            @($script:posts[0].Json | ConvertFrom-Json)[0].level | Should -Be 'warning'
+            (ConvertFrom-JsonArray $script:posts[0].Json)[0].level | Should -Be 'warning'
         }
         It 'a failing receiver only warns, the run and its status line stay' {
             Write-Sink $script:cfg @{ url = 'http://sink.example.invalid/x'; token = $script:tok; enabled = $true }
