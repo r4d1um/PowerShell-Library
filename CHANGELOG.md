@@ -6,9 +6,13 @@ a script's version is `$script:Version` at the top of the script, the module's v
 
 ## PowerShell-Library
 
-### 1.6.0 - 2026-12-19
+### 1.7.0 - 2026-12-19
 
 - BackupDoctor 1.2.0 (service repair, crash signature, sleep verdict) and BackupWatch 1.3.0 (sleep overlap).
+
+### 1.6.0 - 2026-12-19
+
+- PCWatch.Core 1.2.0: read the central log sink back with Get-PCWatchLog and Get-PCWatchLogSource.
 
 ### 1.5.0 - 2026-12-19
 
@@ -90,6 +94,12 @@ a script's version is `$script:Version` at the top of the script, the module's v
 - Add on-demand SMB probes, redacted Acronis run summaries and Windows event correlation.
 
 ## PCWatch.Core
+
+### 1.2.0 - 2026-12-19
+
+- New: `Get-PCWatchLog` reads entries back from the log sink (`-Source`, `-Day` or `-Days`, `-Level`, `-Text`,
+  `-Last`), oldest first, only for days the receiver still holds; `Get-PCWatchLogSource` lists its sources with
+  days and size. Same config as the sender, or `-Url`.
 
 ### 1.1.0 - 2026-12-19
 

@@ -21,7 +21,7 @@ own README and Pester tests; what they share is the module
 
 | Module | What it does |
 |---|---|
-| [PCWatch.Core](modules/PCWatch.Core/) | Shared engine of the scripts: state bitmask, Preflight/Prepare/Execute/Post with rollback, report, status files, event log, notifications, central log sink (`Set-PCWatchLogSink`, `Send-PCWatchLog`), housekeeping, scheduled-task installer. |
+| [PCWatch.Core](modules/PCWatch.Core/) | Shared engine of the scripts: state bitmask, Preflight/Prepare/Execute/Post with rollback, report, status files, event log, notifications, central log sink (`Set-PCWatchLogSink`, `Send-PCWatchLog`, `Get-PCWatchLog`), housekeeping, scheduled-task installer. |
 
 ## Conventions
 

@@ -7,7 +7,8 @@
 #   report     coloured [ OK ]/[FAIL] tables, banner, transcript
 #   run record JSONL status line per run, last.json (temp file + rename), event log,
 #              notification only on repairs, new findings and status changes, housekeeping
-#   log sink   central log receiver: Set-PCWatchLogSink once, Send-PCWatchLog, every run's status line
+#   log sink   central log receiver: Set-PCWatchLogSink once, Send-PCWatchLog, every run's status line,
+#              Get-PCWatchLog / Get-PCWatchLogSource read it back
 #   installer  one scheduled task per script (SYSTEM), install folder locked down to
 #              SYSTEM and Administrators, full rollback when the install fails
 #
@@ -613,6 +614,111 @@ function Send-PCWatchLog {
     [int](Get-Field $answer 'accepted' 0)
 }
 
+# Reading back: the receiver's GET API next to the configured URL (<url>/sources, <url>/entries).
+function Get-PCWatchLogSinkBase ([string]$Url) {
+    if (-not (Test-PCWatchLogSinkUrl $Url)) { throw 'Log sink URL is not an absolute http(s) URL: run Set-PCWatchLogSink or pass -Url.' }
+    $Url.TrimEnd('/')
+}
+
+function Invoke-PCWatchLogGet {
+    <# .SYNOPSIS System access: one GET to the receiver; returns its answer. #>
+    [CmdletBinding()]
+    param([string]$Url, [string]$Token, [int]$TimeoutSec = 10)
+    $h = @{}
+    if ($Token) { $h.Authorization = "Bearer $Token" }
+    Invoke-RestMethod -Uri $Url -Method Get -Headers $h -TimeoutSec $TimeoutSec -UseBasicParsing
+}
+
+function Resolve-PCWatchLogSinkRead ([string]$Url, [string]$ConfigPath) {
+    $sink = Get-PCWatchLogSink -Path $ConfigPath -IncludeToken
+    if ($Url) { $sink.Url = $Url }
+    if (-not $sink.Url) { throw 'No log sink configured: run Set-PCWatchLogSink or pass -Url.' }
+    $sink.Url = Get-PCWatchLogSinkBase $sink.Url
+    $sink
+}
+
+function Get-PCWatchLogSource {
+    <#
+    .SYNOPSIS
+        The sources the log receiver holds, with their stored days (UTC), size and last write.
+    .EXAMPLE
+        Get-PCWatchLogSource | Format-Table Name, Days, Bytes, LastReceived
+    #>
+    [CmdletBinding()]
+    param([string]$Url = '', [string]$ConfigPath = (Get-PCWatchLogSinkPath))
+    $sink = Resolve-PCWatchLogSinkRead $Url $ConfigPath
+    $r = Invoke-PCWatchLogGet -Url "$($sink.Url)/sources" -Token $sink.Token -TimeoutSec $sink.TimeoutSec
+    foreach ($s in @(Get-ListObjects $r 'sources')) {
+        [pscustomobject]@{
+            Name         = [string]$s.name
+            Days         = [string[]]@(Get-ListObjects $s 'days')
+            Bytes        = [long](Get-Field $s 'bytes' 0)
+            LastReceived = Get-Field $s 'last_received' $null
+        }
+    }
+}
+
+# A list field as objects (JSON arrays, also when 5.1 hands them over as one object).
+function Get-ListObjects ($Obj, [string]$Name) { @(Get-Field $Obj $Name @() | ForEach-Object { $_ } | Where-Object { $null -ne $_ }) }
+
+function Get-PCWatchLog {
+    <#
+    .SYNOPSIS
+        Reads entries back from the log receiver.
+    .DESCRIPTION
+        Without -Source: every source. Without -Day/-Days: today (UTC). -Days n reads today and the
+        n-1 days before. Each day gives its newest -Last matching entries (default 200, at most
+        2000); the result is sorted by receipt time, oldest first. Filters run on the receiver:
+        -Level (exact) and -Text (part of message or host, case ignored).
+    .EXAMPLE
+        Get-PCWatchLog -Source BackupWatch -Days 5 -Level error
+    .EXAMPLE
+        Get-PCWatchLog -Text 'disk' | Format-Table Received, Source, Host, Level, Message -Wrap
+    #>
+    [CmdletBinding(DefaultParameterSetName = 'Days')]
+    param(
+        [string[]]$Source = @(),
+        [Parameter(ParameterSetName = 'Day')][DateTime]$Day,
+        [Parameter(ParameterSetName = 'Days')][ValidateRange(1, 90)][int]$Days = 1,
+        [string]$Level = '',
+        [string]$Text = '',
+        [ValidateRange(1, 2000)][int]$Last = 200,
+        [string]$Url = '',
+        [string]$ConfigPath = (Get-PCWatchLogSinkPath)
+    )
+    $sink = Resolve-PCWatchLogSinkRead $Url $ConfigPath
+    $dayList = if ($PSCmdlet.ParameterSetName -eq 'Day') { @($Day.ToString('yyyy-MM-dd')) } else {
+        $today = [DateTime]::UtcNow.Date
+        @(($Days - 1)..0 | ForEach-Object { $today.AddDays(-$_).ToString('yyyy-MM-dd') })
+    }
+    $known = @(Get-PCWatchLogSource -Url $sink.Url -ConfigPath $ConfigPath)
+    $names = if (@($Source).Count -gt 0) { @($Source) } else { @($known | ForEach-Object { $_.Name }) }
+    $out = foreach ($n in $names) {
+        $have = @($known | Where-Object { $_.Name -eq $n } | ForEach-Object { $_.Days })
+        foreach ($d in $dayList) {
+            if ($have -notcontains $d) { continue }   # nothing stored: no request
+            $q = 'source=' + [Uri]::EscapeDataString($n) + '&day=' + $d + '&limit=' + $Last
+            if ($Level) { $q += '&level=' + [Uri]::EscapeDataString($Level.ToLowerInvariant()) }
+            if ($Text)  { $q += '&q=' + [Uri]::EscapeDataString($Text) }
+            $r = Invoke-PCWatchLogGet -Url "$($sink.Url)/entries?$q" -Token $sink.Token -TimeoutSec $sink.TimeoutSec
+            foreach ($e in @(Get-ListObjects $r 'entries')) {
+                [pscustomobject]@{
+                    Received = [DateTime]::Parse([string](Get-Field $e 'received' ''), [Globalization.CultureInfo]::InvariantCulture,
+                                                 [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal)
+                    Source   = [string](Get-Field $e 'source' $n)
+                    Host     = [string](Get-Field $e 'host' '')
+                    Level    = [string](Get-Field $e 'level' '')
+                    Message  = [string](Get-Field $e 'message' '')
+                    Time     = [string](Get-Field $e 'time' '')
+                    Fields   = Get-Field $e 'fields' $null
+                    Addr     = [string](Get-Field $e 'addr' '')
+                }
+            }
+        }
+    }
+    @($out) | Sort-Object Received
+}
+
 # The level of a run record: error when it failed, warning with repairs or findings, else info.
 function Get-PCWatchRunLevel ($Record) {
     if ([int](Get-Field $Record 'exitCode' 0) -ne 0) { return 'error' }
@@ -1056,7 +1162,7 @@ Export-ModuleMember -Function @(
     'Test-PCWatchWindows', 'Test-PCWatchAdmin', 'Write-PCWatchEvent', 'Send-PCWatchNotification'
     # log sink
     'Set-PCWatchLogSink', 'Get-PCWatchLogSink', 'Remove-PCWatchLogSink', 'Send-PCWatchLog', 'New-PCWatchLogEntry',
-    'Get-PCWatchLogSinkPath', 'Invoke-PCWatchLogPost'
+    'Get-PCWatchLogSinkPath', 'Invoke-PCWatchLogPost', 'Get-PCWatchLog', 'Get-PCWatchLogSource', 'Invoke-PCWatchLogGet'
     # installer
     'New-PCWatchInstallContext', 'New-PCWatchUninstallContext', 'ConvertTo-PCWatchArgumentString'
 )
