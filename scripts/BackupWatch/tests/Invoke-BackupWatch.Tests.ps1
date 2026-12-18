@@ -101,4 +101,22 @@ Describe 'BackupWatch' {
             Test-Path (Join-Path $TestDrive 'rel-report.json') | Should -BeTrue
         } finally { Pop-Location }
     }
+    It 'counts runs that overlap sleep or start right after wake' {
+        $base = [datetime]'2026-01-10T00:00:00'
+        $power = @(
+            [pscustomobject]@{ Id = 506; At = $base.AddHours(2) }, [pscustomobject]@{ Id = 507; At = $base.AddHours(4) },
+            [pscustomobject]@{ Id = 42; At = $base.AddHours(10) }, [pscustomobject]@{ Id = 107; At = $base.AddHours(11) })
+        $runs = @(
+            @{ Result = 'Failed'; Start = $base.AddHours(3); End = $base.AddHours(3).AddMinutes(1) },
+            @{ Result = 'Failed'; Start = $base.AddHours(11).AddMinutes(3); End = $base.AddHours(11).AddMinutes(4) },
+            @{ Result = 'Failed'; Start = $base.AddHours(7); End = $base.AddHours(7).AddMinutes(1) },
+            @{ Result = 'Completed'; Start = $base.AddHours(8); End = $base.AddHours(8).AddMinutes(30) },
+            @{ Result = 'Unconfirmed'; Start = $base.AddHours(3); End = $base.AddHours(3).AddMinutes(1) })
+        $o = Measure-BackupSleepOverlap $runs $power
+        $o.Failed | Should -Be 3
+        $o.FailedNear | Should -Be 2
+        $o.Completed | Should -Be 1
+        $o.CompletedNear | Should -Be 0
+        (Measure-BackupSleepOverlap @(@{ Result = 'Failed'; Start = $base.AddHours(11).AddMinutes(10); End = $base.AddHours(11).AddMinutes(11) }) $power).FailedNear | Should -Be 0
+    }
 }

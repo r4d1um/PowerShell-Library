@@ -33,6 +33,18 @@ because then a wrong name lookup shows up). `-Server`, `-Share` and `-IPv4` skip
   counts and the diagnosis only: no names, addresses, paths or timestamps. The file is
   yours; send it to whoever helps you.
 
+## Repair (optional)
+
+If the doctor finds that "Acronis Managed Machine Service Mini" has stopped (for example
+after crashing), double-click `Start-BackupDoctor-Repair.cmd`. It asks for administrator
+rights, shows a plan and asks `Do this now? (y/n)`. It then starts the service and tells
+Windows to restart it after a crash (three tries, one minute apart). If a step fails, both
+are undone and the exit code is 30. Without `-Repair` nothing on the PC is changed.
+
+The report and screen also show the state of the two Acronis services, the crash signature
+of `mms_mini.exe` (version, module, exception code, offset) and, from BackupWatch, how many
+failed and completed runs started while the PC slept or within 5 minutes after it woke up.
+
 If Acronis uses an IP address as destination there is no name to check; enter the share
 and the IP and the doctor tests the connection and share only.
 

@@ -24,6 +24,11 @@
     Pause between probes (1-600). Default 20.
 .PARAMETER ReportDir
     Folder for the report. Default: %LOCALAPPDATA%\BackupDoctor. A new file per run.
+.PARAMETER Repair
+    Also repair the Acronis service: start "Acronis Managed Machine Service Mini" if it is
+    stopped and tell Windows to restart it after a crash (three tries, one minute apart).
+    Needs an administrator window (use Start-BackupDoctor-Repair.cmd). Asks before it changes
+    anything; if a step fails, everything this run changed is undone.
 .PARAMETER Yes
     Ask nothing: use the most frequent target found and the name's IPv4.
 .PARAMETER Json
@@ -43,9 +48,9 @@ param(
     [ValidateRange(1,30)][int]$Days = 10,
     [ValidateRange(1,20)][int]$Samples = 3,
     [ValidateRange(1,600)][int]$IntervalSeconds = 20,
-    [string]$ReportDir, [switch]$Yes, [switch]$Json, [switch]$PreflightOnly, [switch]$NoRollback
+    [string]$ReportDir, [switch]$Repair, [switch]$Yes, [switch]$Json, [switch]$PreflightOnly, [switch]$NoRollback
 )
-$script:Version = '1.1.0'
+$script:Version = '1.2.0'
 Import-Module (Join-Path $PSScriptRoot '../../modules/PCWatch.Core/PCWatch.Core.psd1') -ErrorAction Stop
 
 [Flags()] enum DoctorState {
@@ -53,7 +58,12 @@ Import-Module (Join-Path $PSScriptRoot '../../modules/PCWatch.Core/PCWatch.Core.
     Windows = 1
     ToolsFound = 2
     Diagnosed = 4
+    ServiceRecoverySet = 8
+    ServiceStarted = 16
 }
+
+$script:MiniService = 'mmsminisrv'
+$script:SchedulerService = 'AcrSch2Svc'
 
 function Find-BackupTargets ($Text) {
     # Return the destinations a log mentions, most frequent first. Names only, no paths.
@@ -90,6 +100,94 @@ function Read-BackupDoctorTargets ($LogRoot, $Since) {
 
 function Test-BackupDoctorIPv4 ($Name) { return [bool]($Name -match '^\d{1,3}(\.\d{1,3}){3}$') }
 
+function Test-FailureActionsRestart ($Bytes) {
+    # Windows stores a service's recovery actions as: reset period, 2 pointers, action count,
+    # offset, then 8 bytes per action (type, delay). Type 1 is "restart the service".
+    $b = @($Bytes)
+    if ($b.Count -lt 20) { return $false }
+    $count = [BitConverter]::ToInt32([byte[]]$b, 12)
+    for ($i = 0; $i -lt $count; $i++) {
+        $off = 20 + 8 * $i
+        if ($off + 4 -gt $b.Count) { break }
+        if ([BitConverter]::ToInt32([byte[]]$b, $off) -eq 1) { return $true }
+    }
+    return $false
+}
+
+function Get-AcronisFailureBytes ($Name) {
+    try { return (Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$Name" -Name FailureActions -ErrorAction Stop).FailureActions }
+    catch { return $null }
+}
+
+function Get-AcronisServiceInfo ($Name) {
+    $svc = @(Get-Service -Name $Name -ErrorAction SilentlyContinue)
+    if (!$svc.Count) { return [pscustomobject]@{ Name = $Name; Found = $false; Status = 'NotFound'; StartType = ''; RestartOnCrash = $false } }
+    return [pscustomobject]@{
+        Name = $Name; Found = $true; Status = [string]$svc[0].Status; StartType = [string]$svc[0].StartType
+        RestartOnCrash = (Test-FailureActionsRestart (Get-AcronisFailureBytes $Name))
+    }
+}
+
+function ConvertTo-CrashSignature ($Event) {
+    # Application event 1000 carries: app, app version, timestamp, module, module version,
+    # timestamp, exception code, fault offset. Positions do not depend on the Windows language.
+    $p = @($Event.Properties | ForEach-Object { [string]$_.Value })
+    if ($p.Count -lt 8 -or $p[0] -notlike 'mms_mini*') { return $null }
+    return [pscustomobject]@{ App = $p[0]; Version = $p[1]; Module = $p[3]; Code = $p[6]; Offset = $p[7] }
+}
+
+function Group-CrashSignatures ($Signatures) {
+    $groups = @{}
+    foreach ($sig in @($Signatures | Where-Object { $null -ne $_ })) {
+        $key = '{0}|{1}|{2}|{3}|{4}' -f $sig.App, $sig.Version, $sig.Module, $sig.Code, $sig.Offset
+        if (!$groups.ContainsKey($key)) { $groups[$key] = [pscustomobject]@{ App = $sig.App; Version = $sig.Version; Module = $sig.Module; Code = $sig.Code; Offset = $sig.Offset; Count = 0 } }
+        $groups[$key].Count++
+    }
+    return @($groups.Values | Sort-Object @{ Expression = 'Count'; Descending = $true })
+}
+
+function Read-AcronisCrashes ($Days) {
+    try {
+        $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Id = 1000; StartTime = (Get-Date).AddDays(-$Days) } -ErrorAction Stop)
+        return @(Group-CrashSignatures ($events | ForEach-Object { ConvertTo-CrashSignature $_ }))
+    } catch { return @() }
+}
+
+function Set-AcronisRestartOnCrash ($Name) {
+    & sc.exe failure $Name reset= 86400 actions= restart/60000/restart/60000/restart/60000 | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not set the restart-after-crash recovery action' }
+}
+
+function Restore-AcronisFailureBytes ($Name, $Bytes) {
+    $key = "HKLM:\SYSTEM\CurrentControlSet\Services\$Name"
+    if ($null -eq $Bytes) { Remove-ItemProperty -LiteralPath $key -Name FailureActions -ErrorAction SilentlyContinue }
+    else { Set-ItemProperty -LiteralPath $key -Name FailureActions -Value ([byte[]]$Bytes) -Type Binary }
+}
+
+function Get-DoctorRepairTasks ($Info) {
+    # Plan from the service's state: restart-after-crash first, then start it. Both undoable.
+    # The blocks read $script:RepairService instead of closing over a variable: a closure
+    # (GetNewClosure) could no longer see this script's functions when the engine runs it.
+    if (!$Info -or !$Info.Found) { return @() }
+    $script:RepairService = $Info.Name
+    $tasks = @()
+    if (!$Info.RestartOnCrash) {
+        $tasks += @{ State = [DoctorState]::ServiceRecoverySet; Phase = 'Execute'
+            Run = { $script:PrevFailureActions = Get-AcronisFailureBytes $script:RepairService; Set-AcronisRestartOnCrash $script:RepairService }
+            Verify = { (Get-AcronisServiceInfo $script:RepairService).RestartOnCrash }
+            Undo = { Restore-AcronisFailureBytes $script:RepairService $script:PrevFailureActions } }
+    }
+    if ($Info.Status -ne 'Running') {
+        $tasks += @{ State = [DoctorState]::ServiceStarted; Phase = 'Execute'
+            Run = { Start-Service -Name $script:RepairService -ErrorAction Stop }
+            Verify = { Start-Sleep -Seconds 3; (Get-AcronisServiceInfo $script:RepairService).Status -eq 'Running' }
+            Undo = { Stop-Service -Name $script:RepairService -Force -ErrorAction SilentlyContinue } }
+    }
+    return $tasks
+}
+
+function Test-DoctorYes ($Answer) { return [bool]($Answer -match '^\s*(y|yes|j|ja)\s*$') }
+
 function Get-DoctorRows ($Result, $Prefix) {
     if (!$Result -or !$Result.Checks) { return @() }
     return @($Result.Checks | Where-Object { $_.Check -like "$Prefix*" })
@@ -101,8 +199,9 @@ function Get-DoctorCount ($Rows) {
     return $n
 }
 
-function Get-BackupDiagnosis ($Acronis, $Backup) {
-    # Both arguments are the parsed -Json results of AcronisLogWatch / BackupWatch (or $null).
+function Get-BackupDiagnosis ($Acronis, $Backup, $Extra = $null) {
+    # Acronis and Backup are the parsed -Json results of AcronisLogWatch / BackupWatch (or $null).
+    # Extra holds what the doctor read itself: Services and Crashes (or $null).
     $out = [Collections.Generic.List[object]]::new()
     $add = { param($Level, $Title, $Actions) $out.Add([pscustomobject]@{ Level = $Level; Title = $Title; Actions = @($Actions) }) }
 
@@ -165,11 +264,26 @@ function Get-BackupDiagnosis ($Acronis, $Backup) {
     }
     $sleepCount = (Get-DoctorCount (Get-DoctorRows $Backup 'Power transitions / PC / 42')) + (Get-DoctorCount (Get-DoctorRows $Backup 'Power transitions / PC / 506'))
     $networkErrors = @(Get-DoctorRows $Acronis 'Error 0x80070035').Count -gt 0
-    if ($sleepCount -gt 0 -and $networkErrors -and $portOk -and !$portFail) {
-        & $add 'PROBLEM' 'The NAS is fine, but the PC sleeps or wakes often, and the backups fail with "network path not found". Most likely they run while the PC sleeps or just wakes up.' @(
-            'Settings > System > Power: set Sleep to "Never" while plugged in, at least around the backup time.',
-            'In Acronis, look at the backup schedule: start the backup when the PC is on, and run missed backups at the next start.',
-            'Network adapter in Device Manager > Power Management: untick "Allow the computer to turn off this device".')
+    $corrFailed = @(Get-DoctorRows $Backup 'Failed runs during sleep')
+    $corrOk = @(Get-DoctorRows $Backup 'Completed runs during sleep')
+    $failedRuns = @(Get-DoctorRows $Backup 'Run ' | Where-Object Status -eq 'FAIL').Count
+    $sleepFix = @(
+        'Settings > System > Power: set Sleep to "Never" while plugged in, at least around the backup time.',
+        'In Acronis, look at the backup schedule: start the backup when the PC is on, and run missed backups at the next start.',
+        'Network adapter in Device Manager > Power Management: untick "Allow the computer to turn off this device".')
+    if ($corrFailed.Count -and $corrOk.Count) {
+        $nf = Get-DoctorCount $corrFailed
+        $nc = Get-DoctorCount $corrOk
+        if ($nf -ge 1 -and (2 * $nf) -ge $failedRuns -and $nc -eq 0) {
+            & $add 'PROBLEM' ('Confirmed: {0} of {1} failed backups started while the PC slept or just woke up; no successful backup did.' -f $nf, $failedRuns) $sleepFix
+        } elseif ($nf -ge 1) {
+            & $add 'HINT' ('Some failed backups ({0} of {1}) started while the PC slept or just woke up, but others did not, or successful ones did too.' -f $nf, $failedRuns) $sleepFix
+        } elseif ($failedRuns -ge 3) {
+            & $add 'HINT' 'The failed backups do not line up with sleep: none started while the PC slept or just woke up.' @(
+                'Sleep is probably not the cause. Look at the service crashes and the Acronis error codes.')
+        }
+    } elseif ($sleepCount -gt 0 -and $networkErrors -and $portOk -and !$portFail) {
+        & $add 'PROBLEM' 'The NAS is fine, but the PC sleeps or wakes often, and the backups fail with "network path not found". Most likely they run while the PC sleeps or just wakes up.' $sleepFix
     } elseif ($sleepCount -gt 0) {
         & $add 'HINT' 'The PC went to sleep or woke up during this period.' @(
             'A backup that runs while the PC sleeps fails. Set Sleep to "Never" while plugged in, or schedule the backup for when the PC is on.')
@@ -179,9 +293,18 @@ function Get-BackupDiagnosis ($Acronis, $Backup) {
         $which = ($stopped | ForEach-Object { ($_.Check -split ' / ')[-1] }) -join ', '
         $what = if ($which) { "An Acronis service is not running ($which)." } else { 'An Acronis service is not running.' }
         & $add 'PROBLEM' $what @(
-            'Start the stopped service in Services (services.msc), or restart the PC. If it stops again, see the crash hint.')
+            'Easiest: double-click Start-BackupDoctor-Repair.cmd. It starts the service and makes Windows restart it after a crash.',
+            'By hand: start the service in Services (services.msc), or restart the PC. If it stops again, see the crash hint.')
     }
-    if ((Get-DoctorCount (Get-DoctorRows $Backup 'Acronis service crashes')) -gt 0) {
+    $crashes = @()
+    if ($Extra -and $Extra.Crashes) { $crashes = @($Extra.Crashes) }
+    if ($crashes.Count) {
+        $top = $crashes[0]
+        & $add 'HINT' ('mms_mini.exe crashed {0} times with the same signature (version {1}, module {2}, code {3}, offset {4}). Same place every time means a program error of this Acronis version.' -f $top.Count, $top.Version, $top.Module, $top.Code, $top.Offset) @(
+            'Update Acronis True Image to the newest build, then repair the installation if it still crashes.',
+            'If it still crashes, give Acronis support exactly these values (version, module, code, offset).',
+            'Until it is fixed, Start-BackupDoctor-Repair.cmd makes Windows restart the service after a crash.')
+    } elseif ((Get-DoctorCount (Get-DoctorRows $Backup 'Acronis service crashes')) -gt 0) {
         & $add 'HINT' 'The Acronis service crashed in this period (event 1000). A crashed service stays stopped and the next backup then fails.' @('Update Acronis True Image; if it keeps crashing, repair the installation or contact Acronis support.')
     }
 
@@ -194,7 +317,7 @@ function Get-BackupDiagnosis ($Acronis, $Backup) {
                 '0x80070070' { & $add 'PROBLEM' 'Acronis logs show the destination is full (0x80070070).' @('Free space on the NAS or shorten how many backup versions Acronis keeps.') }
             }
         }
-        if (@(Get-DoctorRows $Acronis 'Error 0x80070035').Count -and !@($out | Where-Object { $_.Title -like '*0x80070035*' -or $_.Title -like '*sleeps or wakes often*' }).Count) {
+        if (@(Get-DoctorRows $Acronis 'Error 0x80070035').Count -and !@($out | Where-Object { $_.Title -like '*0x80070035*' -or $_.Title -like '*sleeps or wakes often*' -or $_.Title -like '*slept or just woke*' }).Count) {
             & $add 'HINT' 'Acronis logs blame the network path (0x80070035); the live probes did not reproduce it.' @(
                 'The problem comes and goes. Run again with more probes (-Samples 10) at the time the backup usually runs.')
         }
@@ -230,7 +353,7 @@ function Invoke-DoctorStep ($Name, [string[]]$Arguments) {
 
 function Write-DoctorLine ($Text, $Color = 'Gray') { if (!$script:DoctorQuiet) { Write-Host $Text -ForegroundColor $Color } }
 
-function Write-DoctorScreen ($Diagnosis, $Verdict, $Acronis, $Backup) {
+function Write-DoctorScreen ($Diagnosis, $Verdict, $Acronis, $Backup, $Extra = $null) {
     $vcol = @{ HEALTHY = 'Green'; ATTENTION = 'Yellow'; PROBLEM = 'Red' }[$Verdict]
     $line = '+' + ('-' * 56) + '+'
     Write-Host ''
@@ -251,6 +374,16 @@ function Write-DoctorScreen ($Diagnosis, $Verdict, $Acronis, $Backup) {
         $ok = @($live | Where-Object Status -eq 'PASS').Count
         $bad = @($live | Where-Object Status -eq 'FAIL').Count
         Write-Host ('  Live probes: {0} passed, {1} failed' -f $ok, $bad) -ForegroundColor Gray
+    }
+    if ($Extra) {
+        foreach ($svc in @($Extra.Services)) {
+            $rc = if ($svc.RestartOnCrash) { 'restarts after crash' } else { 'no restart after crash' }
+            $c = if ($svc.Status -eq 'Running') { 'Gray' } else { 'Yellow' }
+            Write-Host ('  Service {0}: {1} ({2}), {3}' -f $svc.Name, $svc.Status, $svc.StartType, $rc) -ForegroundColor $c
+        }
+        foreach ($cr in @($Extra.Crashes) | Select-Object -First 2) {
+            Write-Host ('  Crash: {0} {1} in {2}, code {3}, offset {4} ({5}x)' -f $cr.App, $cr.Version, $cr.Module, $cr.Code, $cr.Offset, $cr.Count) -ForegroundColor Yellow
+        }
     }
     $n = 0
     foreach ($d in $Diagnosis) {
@@ -287,7 +420,7 @@ function Read-DoctorChoice ($Candidates, $ParamServer, $ParamShare) {
 }
 
 function Invoke-BackupDoctor {
-    param($Server, $Share, $IPv4, $Days, $Samples, $IntervalSeconds, $ReportDir, $Yes, $Json, $PreflightOnly, $NoRollback, $LogRoot)
+    param($Server, $Share, $IPv4, $Days, $Samples, $IntervalSeconds, $ReportDir, $Yes, $Json, $PreflightOnly, $NoRollback, $LogRoot, $Repair = $false)
     $script:DoctorQuiet = [bool]$Json
     $windows = Test-PCWatchWindows
     $tools = (Test-Path -LiteralPath (Join-Path $PSScriptRoot '../AcronisLogWatch/Invoke-AcronisLogWatch.ps1')) -and
@@ -304,6 +437,9 @@ function Invoke-BackupDoctor {
     $diagnosis = @()
     $reportPath = $null
     $problem = $null
+    $extra = $null
+    $repairTasks = @()
+    $repairNote = $null
     if ($windows -and $tools -and !$only) {
         $interactive = !($Yes -or $Json) -and [Environment]::UserInteractive
         try {
@@ -340,16 +476,48 @@ function Invoke-BackupDoctor {
             } else {
                 $problem = 'No usable backup target (DNS name, share and IPv4 are needed).'
             }
-            $diagnosis = @(Get-BackupDiagnosis $acronis $backup)
+            $extra = [pscustomobject]@{
+                Services = @((Get-AcronisServiceInfo $script:SchedulerService), (Get-AcronisServiceInfo $script:MiniService))
+                Crashes = @(Read-AcronisCrashes $Days)
+            }
+            $diagnosis = @(Get-BackupDiagnosis $acronis $backup $extra)
+            if ($Repair) {
+                $mini = $extra.Services | Where-Object Name -eq $script:MiniService | Select-Object -First 1
+                $plan = @(Get-DoctorRepairTasks $mini)
+                if (!$plan.Count) { $repairNote = 'Nothing to repair: the service runs and restarts after a crash.' }
+                elseif (!(Test-PCWatchAdmin)) { $repairNote = 'Repair needs an administrator window. Use Start-BackupDoctor-Repair.cmd.' }
+                else {
+                    $go = [bool]$Yes
+                    if (!$go -and $interactive) {
+                        Write-Host ''
+                        Write-Host '  Repair plan:' -ForegroundColor Cyan
+                        if ($plan | Where-Object { $_.State -eq [DoctorState]::ServiceRecoverySet }) { Write-Host '    - Let Windows restart "Acronis Managed Machine Service Mini" after a crash' }
+                        if ($plan | Where-Object { $_.State -eq [DoctorState]::ServiceStarted }) { Write-Host '    - Start "Acronis Managed Machine Service Mini" now' }
+                        Write-Host '    If a step fails, both are undone.'
+                        $go = Test-DoctorYes (Read-Host '  Do this now? (y/n)')
+                    }
+                    if ($go) { $repairTasks = $plan } else { $repairNote = 'Repair skipped.' }
+                }
+            }
             if ($problem) { $diagnosis = @([pscustomobject]@{ Level = 'HINT'; Title = $problem; Actions = @('Run again and enter the target when asked, or pass -Server, -Share and -IPv4.') }) + $diagnosis }
             $state.Done = ($null -ne $acronis) -or ($null -ne $backup)
         } catch {
             $diagnosis = @([pscustomobject]@{ Level = 'HINT'; Title = 'The run could not be completed.'; Actions = @('Run again; if it repeats, run AcronisLogWatch and BackupWatch one by one.') })
         }
     }
-    $ctx = New-PCWatchContext -StateType ([DoctorState]) -Checks $checks
+    $ctx = New-PCWatchContext -StateType ([DoctorState]) -Checks $checks -Tasks $repairTasks
     $ctx.Json = $true
     $null = Invoke-PCWatchRun -Ctx $ctx -PreflightOnly:$only -NoRollback:$NoRollback -WhatIf:$WhatIfPreference
+    $repairResult = $null
+    if ($repairTasks.Count -and !$only) {
+        $after = Get-AcronisServiceInfo $script:MiniService
+        $failed = $ctx.ExitCode -ge 30
+        $repairResult = [ordered]@{
+            Attempted = $true; Succeeded = !$failed; RolledBack = [bool]($failed -and !$NoRollback)
+            ServiceRunning = ($after.Status -eq 'Running'); RestartOnCrash = [bool]$after.RestartOnCrash
+        }
+        $repairNote = if ($failed) { 'Repair failed; the changes were undone.' } else { 'Repair done: the service runs and restarts after a crash.' }
+    } elseif ($repairNote) { $repairResult = [ordered]@{ Attempted = $false; Note = $repairNote } }
     $verdict = Get-DoctorVerdict $diagnosis
     $exit = $ctx.ExitCode
     if (!$exit -and !$only -and $verdict -ne 'HEALTHY') { $exit = 40 }
@@ -357,6 +525,9 @@ function Invoke-BackupDoctor {
         Version = $script:Version; PreflightOnly = [bool]$only; ExitCode = $exit; Mask = [long]$ctx.State
         Verdict = $verdict
         Diagnosis = @($diagnosis | ForEach-Object { [ordered]@{ Level = $_.Level; Title = $_.Title; Actions = $_.Actions } })
+        Services = $(if ($extra) { @($extra.Services | ForEach-Object { [ordered]@{ Name = $_.Name; Status = $_.Status; StartType = $_.StartType; RestartOnCrash = $_.RestartOnCrash } }) } else { @() })
+        Crashes = $(if ($extra) { @($extra.Crashes) } else { @() })
+        Repair = $repairResult
         Acronis = $acronis; BackupWatch = $backup
     }
     if ($state.Done -and !$only) {
@@ -374,7 +545,8 @@ function Invoke-BackupDoctor {
     }
     if ($Json) { $result | ConvertTo-Json -Depth 8 }
     elseif ($state.Done) {
-        Write-DoctorScreen $diagnosis $verdict $acronis $backup
+        Write-DoctorScreen $diagnosis $verdict $acronis $backup $extra
+        if ($repairNote) { Write-Host ('  ' + $repairNote) -ForegroundColor $(if ($repairNote -like '*failed*') { 'Red' } else { 'Cyan' }) }
         if ($reportPath) { Write-Host "  Report: $reportPath" -ForegroundColor DarkGray }
         Write-Host ('  ----  Exit {0}  |  Mask {1}' -f $exit, $result.Mask) -ForegroundColor DarkGray
     } else {
@@ -386,6 +558,6 @@ function Invoke-BackupDoctor {
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
-    Invoke-BackupDoctor $Server $Share $IPv4 $Days $Samples $IntervalSeconds $ReportDir $Yes $Json $PreflightOnly $NoRollback $null
+    Invoke-BackupDoctor $Server $Share $IPv4 $Days $Samples $IntervalSeconds $ReportDir $Yes $Json $PreflightOnly $NoRollback $null $Repair
     exit $script:DoctorExit
 }

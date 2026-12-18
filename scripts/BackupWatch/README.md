@@ -56,6 +56,9 @@ to check inputs and OS only. No tasks to undo with `-NoRollback`.
   reflect observed log formats. Unknown formats may yield missing results.
   Name errors within five seconds either side of a path-failed run are paired
   once per run using PC local time. Overlap is not proof of cause.
+- Sleep check: how many failed and how many completed runs overlap PC sleep (power
+  events 42/506 until 107/507) or start within 5 minutes after waking. Counts only. Compare the
+  two rows: failures near sleep with no completed run near sleep point to sleep as the cause.
 - A completed run does not verify restorability. Check recovery separately.
   If only name resolution fails, compare with a separate IPv4 test job.
   For interrupted runs review shutdown timing. Investigate service crashes separately.

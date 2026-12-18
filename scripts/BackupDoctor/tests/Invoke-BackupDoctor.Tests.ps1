@@ -60,6 +60,8 @@ Describe 'BackupDoctor' {
     It 'runs both steps, picks the found target and writes a new report' {
         Mock Test-PCWatchWindows { $true }
         Mock Read-BackupDoctorTargets { @([pscustomobject]@{ Server = 'nas.example'; Share = 'Backups'; Count = 5 }) }
+        Mock Get-AcronisServiceInfo { [pscustomobject]@{ Name = $Name; Found = $true; Status = 'Running'; StartType = 'Automatic'; RestartOnCrash = $true } }
+        Mock Read-AcronisCrashes { @() }
         $script:calls = @()
         $script:ac = New-Rows @(@('Backup runs found', 'INFO', 3))
         $script:bk = New-Rows @(@('TCP 445 / supplied IPv4', 'FAIL', 1))
@@ -97,5 +99,97 @@ Describe 'BackupDoctor' {
     It 'still blames the account when sign-in errors exist' {
         $b = New-Rows @(@('TCP 445 / supplied IPv4', 'PASS', 1), @('Share metadata / current account', 'FAIL', 1), @('SMB authentication / 31001', 'WARN', 2))
         (@(Get-BackupDiagnosis $null $b).Title -join '|') | Should -Match 'sign-in errors were logged'
+    }
+    It 'reads the restart-after-crash action from the service recovery bytes' {
+        $none = [byte[]](0..19 | ForEach-Object { 0 })
+        $restart = [byte[]]((@(0x80,0x51,0x01,0,0,0,0,0,0,0,0,0,1,0,0,0,0x14,0,0,0) + @(1,0,0,0,0x60,0xEA,0,0)))
+        $other = [byte[]]((@(0x80,0x51,0x01,0,0,0,0,0,0,0,0,0,1,0,0,0,0x14,0,0,0) + @(0,0,0,0,0,0,0,0)))
+        Test-FailureActionsRestart $restart | Should -BeTrue
+        Test-FailureActionsRestart $other | Should -BeFalse
+        Test-FailureActionsRestart $none | Should -BeFalse
+        Test-FailureActionsRestart $null | Should -BeFalse
+    }
+    It 'builds a crash signature from event data regardless of language and groups repeats' {
+        function New-FakeEvent ($App, $Module) { [pscustomobject]@{ Properties = @($App, '25.6.1.4107', '0x1', $Module, '10.0.1', '0x2', '0xc0000409', '0xa527e') | ForEach-Object { [pscustomobject]@{ Value = $_ } } } }
+        $a = ConvertTo-CrashSignature (New-FakeEvent 'mms_mini.exe' 'ucrtbase.dll')
+        $a.Module | Should -Be 'ucrtbase.dll'
+        $a.Code | Should -Be '0xc0000409'
+        ConvertTo-CrashSignature (New-FakeEvent 'other.exe' 'x.dll') | Should -BeNullOrEmpty
+        $g = @(Group-CrashSignatures @($a, $a, (ConvertTo-CrashSignature (New-FakeEvent 'mms_mini.exe' 'other.dll'))))
+        $g.Count | Should -Be 2
+        $g[0].Count | Should -Be 2
+    }
+    It 'names the crash signature and finds sleep confirmed or ruled out' {
+        $sig = [pscustomobject]@{ App = 'mms_mini.exe'; Version = '25.6.1.4107'; Module = 'ucrtbase.dll'; Code = '0xc0000409'; Offset = '0xa527e'; Count = 12 }
+        $extra = [pscustomobject]@{ Services = @(); Crashes = @($sig) }
+        $runs = @(@('Run 1 / D-9 / NetworkPathFailed / direct', 'FAIL', 1), @('Run 2 / D-8 / NetworkPathFailed / direct', 'FAIL', 1), @('Run 3 / D-7 / Completed / direct', 'PASS', 1))
+        $conf = New-Rows ($runs + @(@('Failed runs during sleep or right after wake', 'INFO', 2), @('Completed runs during sleep or right after wake', 'INFO', 0)))
+        $none = New-Rows ($runs + @(@('Run 4 / D-6 / NetworkPathFailed / direct', 'FAIL', 1), @('Failed runs during sleep or right after wake', 'INFO', 0), @('Completed runs during sleep or right after wake', 'INFO', 1)))
+        $d = @(Get-BackupDiagnosis $null $conf $extra)
+        ($d | Where-Object Title -like 'Confirmed:*').Level | Should -Be 'PROBLEM'
+        ($d.Title -join '|') | Should -Match 'crashed 12 times'
+        ($d.Title -join '|') | Should -Match '0xa527e'
+        $n = @(Get-BackupDiagnosis $null $none $extra)
+        ($n.Title -join '|') | Should -Match 'do not line up with sleep'
+        ($n.Title -join '|') | Should -Not -Match 'Confirmed'
+    }
+    It 'plans only what is needed to repair the service' {
+        $stopped = [pscustomobject]@{ Name = 'mmsminisrv'; Found = $true; Status = 'Stopped'; StartType = 'Automatic'; RestartOnCrash = $false }
+        $fine = [pscustomobject]@{ Name = 'mmsminisrv'; Found = $true; Status = 'Running'; StartType = 'Automatic'; RestartOnCrash = $true }
+        @(Get-DoctorRepairTasks $stopped).Count | Should -Be 2
+        @(Get-DoctorRepairTasks $fine).Count | Should -Be 0
+        @(Get-DoctorRepairTasks ([pscustomobject]@{ Name = 'x'; Found = $false })).Count | Should -Be 0
+        Test-DoctorYes 'j' | Should -BeTrue
+        Test-DoctorYes 'n' | Should -BeFalse
+        Test-DoctorYes '' | Should -BeFalse
+    }
+    It 'repairs the service when asked, and undoes it when a step fails' {
+        if (!(Get-Command Start-Service -ErrorAction SilentlyContinue)) { function global:Start-Service { } }
+        if (!(Get-Command Stop-Service -ErrorAction SilentlyContinue)) { function global:Stop-Service { } }
+        Mock Test-PCWatchWindows { $true }
+        Mock Test-PCWatchAdmin { $true }
+        Mock Read-BackupDoctorTargets { @() }
+        Mock Read-AcronisCrashes { @() }
+        Mock Start-Sleep { }
+        $script:running = $false
+        $script:restart = $false
+        $script:restored = 0
+        $script:startFails = $false
+        Mock Get-AcronisServiceInfo { [pscustomobject]@{ Name = $Name; Found = $true; Status = $(if ($script:running) { 'Running' } else { 'Stopped' }); StartType = 'Automatic'; RestartOnCrash = $script:restart } }
+        Mock Get-AcronisFailureBytes { $null }
+        Mock Set-AcronisRestartOnCrash { $script:restart = $true }
+        Mock Restore-AcronisFailureBytes { $script:restored++; $script:restart = $false }
+        Mock Start-Service { if ($script:startFails) { throw 'cannot start' }; $script:running = $true }
+        Mock Stop-Service { $script:running = $false }
+        $ac = New-Rows @(@('Backup runs found', 'INFO', 1))
+        $bk = New-Rows @(@('TCP 445 / supplied IPv4', 'PASS', 1))
+        Mock Invoke-DoctorStep { if ($Name -eq 'AcronisLogWatch') { return $ac }; return $bk }
+        $dir = Join-Path $TestDrive 'rep2'
+        $ok = Invoke-BackupDoctor 'nas.example' 'Backups' '192.0.2.10' 10 1 1 $dir $true $true $false $false $null $true | ConvertFrom-Json
+        $ok.Repair.Succeeded | Should -BeTrue
+        $ok.Repair.ServiceRunning | Should -BeTrue
+        $ok.Repair.RestartOnCrash | Should -BeTrue
+        $script:running = $false
+        $script:restart = $false
+        $script:startFails = $true
+        $bad = Invoke-BackupDoctor 'nas.example' 'Backups' '192.0.2.10' 10 1 1 $dir $true $true $false $false $null $true | ConvertFrom-Json
+        $bad.Repair.Succeeded | Should -BeFalse
+        $bad.Repair.RolledBack | Should -BeTrue
+        $bad.ExitCode | Should -Be 30
+        $script:restored | Should -Be 1
+        $script:restart | Should -BeFalse
+    }
+    It 'changes nothing without -Repair' {
+        Mock Test-PCWatchWindows { $true }
+        Mock Read-BackupDoctorTargets { @() }
+        Mock Read-AcronisCrashes { @() }
+        Mock Get-AcronisServiceInfo { [pscustomobject]@{ Name = $Name; Found = $true; Status = 'Stopped'; StartType = 'Automatic'; RestartOnCrash = $false } }
+        Mock Set-AcronisRestartOnCrash { throw 'must not run' }
+        $ac = New-Rows @(@('Backup runs found', 'INFO', 1))
+        $bk = New-Rows @(@('TCP 445 / supplied IPv4', 'PASS', 1))
+        Mock Invoke-DoctorStep { if ($Name -eq 'AcronisLogWatch') { return $ac }; return $bk }
+        $r = Invoke-BackupDoctor 'nas.example' 'Backups' '192.0.2.10' 10 1 1 (Join-Path $TestDrive 'rep3') $true $true $false $false $null | ConvertFrom-Json
+        $r.Repair | Should -BeNullOrEmpty
+        Should -Invoke Set-AcronisRestartOnCrash -Times 0
     }
 }

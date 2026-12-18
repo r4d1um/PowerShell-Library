@@ -6,6 +6,10 @@ a script's version is `$script:Version` at the top of the script, the module's v
 
 ## PowerShell-Library
 
+### 1.7.0 - 2026-12-19
+
+- BackupDoctor 1.2.0 (service repair, crash signature, sleep verdict) and BackupWatch 1.3.0 (sleep overlap).
+
 ### 1.6.0 - 2026-12-19
 
 - PCWatch.Core 1.2.0: read the central log sink back with Get-PCWatchLog and Get-PCWatchLogSource.
@@ -41,6 +45,12 @@ a script's version is `$script:Version` at the top of the script, the module's v
 
 ## BackupDoctor
 
+### 1.2.0 - 2026-12-19
+
+- New: shows the state of the two Acronis services and the crash signature of mms_mini.exe (version, module, code, offset).
+- New: -Repair and Start-BackupDoctor-Repair.cmd (asks for administrator rights): start the stopped service and set restart-after-crash, with a plan, a question and undo on failure.
+- The sleep verdict uses BackupWatch's overlap counts: confirmed, partial or ruled out.
+
 ### 1.1.0 - 2026-12-19
 
 - A share that this Windows account cannot open is only a hint unless sign-in errors were logged (Acronis uses its own sign-in).
@@ -58,6 +68,10 @@ a script's version is `$script:Version` at the top of the script, the module's v
 - New: on-demand, read-only Acronis log check with run timeline, success bar, error code table, findings and verdict; redacted JSON report.
 
 ## BackupWatch
+
+### 1.3.0 - 2026-12-19
+
+- New: counts failed and completed runs that overlap PC sleep or start within 5 minutes after waking (counts only).
 
 ### 1.2.0 - 2026-12-19
 
