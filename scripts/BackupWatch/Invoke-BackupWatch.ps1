@@ -15,7 +15,7 @@ param(
     [ValidateRange(1,600)][int]$IntervalSeconds = 30,
     [string]$Report, [switch]$Json, [switch]$PreflightOnly, [switch]$NoRollback
 )
-$script:Version = '1.0.1'
+$script:Version = '1.0.2'
 Import-Module (Join-Path $PSScriptRoot '../../modules/PCWatch.Core/PCWatch.Core.psd1') -ErrorAction Stop
 
 [Flags()] enum BackupState {
@@ -26,13 +26,23 @@ Import-Module (Join-Path $PSScriptRoot '../../modules/PCWatch.Core/PCWatch.Core.
     History = 8
 }
 
-function Test-BackupTarget ($Name, $Folder, $Address) {
-    $parsed = $null
+function Test-BackupName ($Name) {
     return ($Name -match '^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$' -and
-        [Uri]::CheckHostName($Name) -eq 'Dns' -and
-        $Folder -match '^[\w$-][\w$ .-]{0,79}$' -and $Folder -notmatch '[. ]$' -and
-        $Address -match '^\d{1,3}(\.\d{1,3}){3}$' -and
+        [Uri]::CheckHostName($Name) -eq 'Dns')
+}
+
+function Test-BackupShare ($Folder) {
+    return ($Folder -match '^[\w$-][\w$ .-]{0,79}$' -and $Folder -notmatch '[. ]$')
+}
+
+function Test-BackupAddress ($Address) {
+    $parsed = $null
+    return ($Address -match '^\d{1,3}(\.\d{1,3}){3}$' -and
         [ipaddress]::TryParse($Address, [ref]$parsed) -and $parsed.ToString() -eq $Address)
+}
+
+function Test-BackupTarget ($Name, $Folder, $Address) {
+    return ((Test-BackupName $Name) -and (Test-BackupShare $Folder) -and (Test-BackupAddress $Address))
 }
 
 function Test-BackupPort ($Address) {
@@ -224,6 +234,13 @@ function Invoke-BackupDiagnostic {
     )
     Add-BackupRow 'Windows' (Get-BackupStatus $windows)
     Add-BackupRow 'Target parameters' (Get-BackupStatus $valid)
+    if (!$valid) {
+        # Name only the failing part, never the value that was typed.
+        if (!(Test-BackupName $Server)) { Add-BackupRow 'Server: DNS name missing or invalid (-Server)' FAIL 0 }
+        if (!(Test-BackupShare $Share)) { Add-BackupRow 'Share: share name only missing or invalid (-Share)' FAIL 0 }
+        if (!(Test-BackupAddress $IPv4)) { Add-BackupRow 'IPv4: address missing or invalid (-IPv4)' FAIL 0 }
+        Add-BackupRow 'Example: -Server <dns> -Share <share> -IPv4 <ip>; see README' INFO 0
+    }
     if ($valid -and $windows -and !$PreflightOnly -and !$WhatIfPreference) {
         try {
             Read-BackupHistory $until.AddDays(-$Days) $until

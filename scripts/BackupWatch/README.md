@@ -6,6 +6,11 @@ repairs, backup jobs, credential prompts or test files on the share.
 
 ## Run
 
+If Windows refuses to load the script from a downloaded ZIP, either unblock the
+extracted folder (`Get-ChildItem -Recurse | Unblock-File`) or allow scripts for this
+window only: `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass`.
+Starting without `-Server`, `-Share` and `-IPv4` fails the target check (exit 10).
+
 Use Windows PowerShell 5.1 or PowerShell 7 on the affected PC. Elevation can
 improve event log coverage. Use only a trusted destination. Supply the DNS name,
 one share name and its known IPv4 address locally.
