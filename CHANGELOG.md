@@ -6,6 +6,10 @@ a script's version is `$script:Version` at the top of the script, the module's v
 
 ## PowerShell-Library
 
+### 1.3.0 - 2026-12-19
+
+- New script BackupDoctor 1.0.0: guided Acronis and SMB diagnosis.
+
 ### 1.2.0 - 2026-12-19
 
 - BackupWatch 1.1.0: more forgiving input.
@@ -22,6 +26,12 @@ a script's version is `$script:Version` at the top of the script, the module's v
 
 - First combined ZIP with all nine scripts, PCWatch.Core, documentation,
   tests, version inventory and SHA-256 checksums.
+
+## BackupDoctor
+
+### 1.0.0 - 2026-12-19
+
+- New: one guided run that reads the Acronis logs, finds the target, probes the share and gives a plain-language diagnosis with next steps; double-click launcher; report without private data.
 
 ## AcronisLogWatch
 
