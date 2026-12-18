@@ -494,7 +494,7 @@ function Set-PCWatchLogSink {
     } else {
         if (-not (Test-Path -LiteralPath $Path)) { throw "No log sink configured yet ($Path): run Set-PCWatchLogSink -Url ... -Token ... first." }
         $old = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
-        $cfg = [ordered]@{ url = [string]$old.url; token = [string]$old.token; enabled = [bool]$Enable
+        $cfg = [ordered]@{ url = [string]$old.url; token = [string]$old.token; enabled = ([bool]$Enable -and -not $Disable)
                            timeoutSec = [int](Get-Field $old 'timeoutSec' 10); runs = [string](Get-Field $old 'runs' 'all') }
     }
     if (-not $PSCmdlet.ShouldProcess($Path, 'write log sink config')) { return }
