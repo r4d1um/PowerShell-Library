@@ -50,7 +50,7 @@ param(
     [ValidateRange(1,600)][int]$IntervalSeconds = 20,
     [string]$ReportDir, [switch]$Repair, [switch]$Yes, [switch]$Json, [switch]$PreflightOnly, [switch]$NoRollback
 )
-$script:Version = '1.2.0'
+$script:Version = '1.2.1'
 Import-Module (Join-Path $PSScriptRoot '../../modules/PCWatch.Core/PCWatch.Core.psd1') -ErrorAction Stop
 
 [Flags()] enum DoctorState {
@@ -128,10 +128,10 @@ function Get-AcronisServiceInfo ($Name) {
     }
 }
 
-function ConvertTo-CrashSignature ($Event) {
+function ConvertTo-CrashSignature ($Record) {
     # Application event 1000 carries: app, app version, timestamp, module, module version,
     # timestamp, exception code, fault offset. Positions do not depend on the Windows language.
-    $p = @($Event.Properties | ForEach-Object { [string]$_.Value })
+    $p = @($Record.Properties | ForEach-Object { [string]$_.Value })
     if ($p.Count -lt 8 -or $p[0] -notlike 'mms_mini*') { return $null }
     return [pscustomobject]@{ App = $p[0]; Version = $p[1]; Module = $p[3]; Code = $p[6]; Offset = $p[7] }
 }
