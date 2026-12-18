@@ -8,6 +8,7 @@ own README and Pester tests; what they share is the module
 
 | Script | What it does |
 |---|---|
+| [AcronisLogWatch](scripts/AcronisLogWatch/) | On-demand, read-only check of the local Acronis True Image logs: every backup run classified, day-by-day timeline, success bar, most frequent error codes with their meaning and one verdict. |
 | [AudioWatch](scripts/AudioWatch/) | Scheduled task that reports no sound: audio services, missing or broken sound drivers, no active speakers or headphones, muted or almost silent default device. Starts stopped audio services and sets disabled ones back to Automatic. |
 | [BackupWatch](scripts/BackupWatch/) | On-demand, read-only Acronis and SMB diagnostics with live checks and a redacted JSON report. |
 | [BrowserWatch](scripts/BrowserWatch/) | Scheduled task that reports new extensions, notification permissions, homepage, search engine and policy changes in Chrome and Edge of every user. Changes nothing. |

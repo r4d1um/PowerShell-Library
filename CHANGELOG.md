@@ -6,6 +6,10 @@ a script's version is `$script:Version` at the top of the script, the module's v
 
 ## PowerShell-Library
 
+### 1.1.0 - 2026-12-18
+
+- New script AcronisLogWatch 1.0.0.
+
 ### 1.0.1 - 2026-12-18
 
 - BackupWatch 1.0.2: clearer target parameter failures; README note on script execution policy.
@@ -14,6 +18,12 @@ a script's version is `$script:Version` at the top of the script, the module's v
 
 - First combined ZIP with all nine scripts, PCWatch.Core, documentation,
   tests, version inventory and SHA-256 checksums.
+
+## AcronisLogWatch
+
+### 1.0.0 - 2026-12-18
+
+- New: on-demand, read-only Acronis log check with run timeline, success bar, error code table, findings and verdict; redacted JSON report.
 
 ## BackupWatch
 
