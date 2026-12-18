@@ -15,7 +15,7 @@ param(
     [ValidateRange(1,600)][int]$IntervalSeconds = 30,
     [string]$Report, [switch]$Json, [switch]$PreflightOnly, [switch]$NoRollback
 )
-$script:Version = '1.0.2'
+$script:Version = '1.1.0'
 Import-Module (Join-Path $PSScriptRoot '../../modules/PCWatch.Core/PCWatch.Core.psd1') -ErrorAction Stop
 
 [Flags()] enum BackupState {
@@ -24,6 +24,31 @@ Import-Module (Join-Path $PSScriptRoot '../../modules/PCWatch.Core/PCWatch.Core.
     ValidTarget = 2
     LiveChecks = 4
     History = 8
+}
+
+function ConvertTo-BackupServer ($Name) {
+    # Accept \\name or //name as well; anything else is left for validation to judge.
+    if ($Name -is [string] -and $Name -match '^(\\\\|//)([^\\/]+)[\\/]?$') { return $Matches[2] }
+    return $Name
+}
+
+function ConvertTo-BackupShare ($Folder, $Name) {
+    # Accept \\server\share or \\server\share\sub when the server is the one given.
+    # Another server, or a path without the leading slashes, stays as typed and fails validation.
+    if ($Folder -is [string] -and $Folder -match '^(\\\\|//)') {
+        $parts = @($Folder.Substring(2) -split '[\\/]' | Where-Object { $_ })
+        if ($parts.Count -ge 2 -and $parts[0] -ieq $Name) { return $parts[1] }
+    }
+    return $Folder
+}
+
+function Resolve-BackupReport ($Path) {
+    # A relative path means: relative to the folder the PowerShell window is in.
+    if (!$Path) { return $Path }
+    if (![IO.Path]::HasExtension($Path)) { $Path += '.json' }
+    if ([IO.Path]::IsPathRooted($Path)) { return $Path }
+    $here = (Get-Location -PSProvider FileSystem).ProviderPath
+    return [IO.Path]::GetFullPath((Join-Path $here $Path))
 }
 
 function Test-BackupName ($Name) {
@@ -223,6 +248,10 @@ function Invoke-BackupDiagnostic {
     param($Server, $Share, $IPv4, $Days, $Samples, $IntervalSeconds, $Report, $Json, $PreflightOnly, $NoRollback)
     $rows = [Collections.Generic.List[object]]::new()
     $until = Get-Date
+    $Server = ConvertTo-BackupServer $Server
+    $given = $Share
+    $Share = ConvertTo-BackupShare $Share $Server
+    $Report = Resolve-BackupReport $Report
     $valid = Test-BackupTarget $Server $Share $IPv4
     $windows = Test-PCWatchWindows
     $summary = @{ Live=$true; History=$true }
@@ -234,6 +263,7 @@ function Invoke-BackupDiagnostic {
     )
     Add-BackupRow 'Windows' (Get-BackupStatus $windows)
     Add-BackupRow 'Target parameters' (Get-BackupStatus $valid)
+    if ($valid -and $given -ne $Share) { Add-BackupRow 'Share given as full path; using the share name only' INFO 0 }
     if (!$valid) {
         # Name only the failing part, never the value that was typed.
         if (!(Test-BackupName $Server)) { Add-BackupRow 'Server: DNS name missing or invalid (-Server)' FAIL 0 }
@@ -272,7 +302,7 @@ function Invoke-BackupDiagnostic {
     }
     if ($windows -and $Report -and !$WhatIfPreference -and !$PreflightOnly) {
         try {
-            if (![IO.Path]::IsPathRooted($Report) -or $Report -notmatch '^[a-zA-Z]:[\\/].+\.json$') { throw 'Invalid report path' }
+            if (![IO.Path]::IsPathRooted($Report) -or $Report -notmatch '^([a-zA-Z]:[\\/]|/).+\.json$') { throw 'Invalid report path' }
             $stream = [IO.File]::Open($Report,'CreateNew','Write','None')
             try {
                 $bytes = [Text.Encoding]::UTF8.GetBytes(($result | ConvertTo-Json -Depth 5))
@@ -287,6 +317,7 @@ function Invoke-BackupDiagnostic {
     if ($Json) { $result | ConvertTo-Json -Depth 5 }
     else {
         Write-Host ('  ----  Exit {0}  |  Mask {1}  |  {2} checks' -f $result.ExitCode,$result.Mask,$rows.Count)
+        if ($Report -and (Test-Path -LiteralPath $Report -PathType Leaf)) { Write-Host "  Report: $Report" }
     }
     $script:BackupExit = $result.ExitCode
 }

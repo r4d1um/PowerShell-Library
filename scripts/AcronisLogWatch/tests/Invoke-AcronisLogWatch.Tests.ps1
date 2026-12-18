@@ -2,7 +2,7 @@
 BeforeAll {
     . (Join-Path $PSScriptRoot '../Invoke-AcronisLogWatch.ps1')
 
-    function New-FakeRun ([string]$Name, [string]$Body, [int]$AgeDays, [int]$Hour = 12) {
+    function New-FakeRun ([string]$Name, [string]$Body, [int]$AgeDays, [int]$Hour = 0) {
         $dir = Join-Path $script:Root 'ti_demon'
         New-Item -ItemType Directory -Path $dir -Force | Out-Null
         $file = Join-Path $dir "ti_demon_$Name.log"

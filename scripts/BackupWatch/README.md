@@ -9,6 +9,9 @@ repairs, backup jobs, credential prompts or test files on the share.
 If Windows refuses to load the script from a downloaded ZIP, either unblock the
 extracted folder (`Get-ChildItem -Recurse | Unblock-File`) or allow scripts for this
 window only: `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass`.
+`-Share` takes the share name (`backup`); a full `\\server\share` for the same server is accepted
+and shortened. A relative `-Report` path means: relative to the folder the window is in; `.json` is
+added if missing. The path is shown after the run.
 Starting without `-Server`, `-Share` and `-IPv4` fails the target check (exit 10).
 
 Use Windows PowerShell 5.1 or PowerShell 7 on the affected PC. Elevation can
