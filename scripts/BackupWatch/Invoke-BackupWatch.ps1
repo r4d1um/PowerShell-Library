@@ -15,7 +15,7 @@ param(
     [ValidateRange(1,600)][int]$IntervalSeconds = 30,
     [string]$Report, [switch]$Json, [switch]$PreflightOnly, [switch]$NoRollback
 )
-$script:Version = '1.2.0'
+$script:Version = '1.3.0'
 Import-Module (Join-Path $PSScriptRoot '../../modules/PCWatch.Core/PCWatch.Core.psd1') -ErrorAction Stop
 
 [Flags()] enum BackupState {
@@ -117,6 +117,29 @@ function Test-BackupOverlap ($Events, $Start, $End) {
     return $false
 }
 
+function Measure-BackupSleepOverlap ($Runs, $PowerEvents, [int]$GraceMinutes = 5) {
+    # Compare run times with the PC's sleep: asleep from event 42 or 506 until 107 or 507.
+    # A run counts as near sleep when it overlaps asleep time or starts within the grace
+    # period after the PC woke up. Only counts leave this function.
+    $asleep = [Collections.Generic.List[object]]::new()
+    $from = $null
+    foreach ($e in @($PowerEvents | Sort-Object At)) {
+        if ($e.Id -in 42,506) { if ($null -eq $from) { $from = $e.At } }
+        elseif ($e.Id -in 107,507) {
+            if ($null -ne $from) { $asleep.Add(@{ From = $from; To = $e.At.AddMinutes($GraceMinutes) }); $from = $null }
+        }
+    }
+    if ($null -ne $from) { $asleep.Add(@{ From = $from; To = [datetime]::MaxValue }) }
+    $r = @{ Failed = 0; FailedNear = 0; Completed = 0; CompletedNear = 0 }
+    foreach ($run in @($Runs)) {
+        $near = $false
+        foreach ($a in $asleep) { if ($run.Start -le $a.To -and $run.End -ge $a.From) { $near = $true; break } }
+        if ($run.Result -eq 'Completed') { $r.Completed++; if ($near) { $r.CompletedNear++ } }
+        elseif ($run.Result -ne 'Unconfirmed') { $r.Failed++; if ($near) { $r.FailedNear++ } }
+    }
+    return $r
+}
+
 function Add-BackupRow ($Label, $Status, [int]$Count = 1) {
     $rows.Add([pscustomobject]@{ Check=$Label; Status=$Status; Count=$Count })
     if (!$Json) {
@@ -167,6 +190,7 @@ function Invoke-BackupProbe {
 function Read-BackupHistory ($Since, $Until) {
     $pattern = '(?<![\w.-])(?:' + [regex]::Escape($Server) + '|' + [regex]::Escape($IPv4) + ')(?![\w.-])'
     $events = @()
+    $power = @()
     $known = $false
     $queries = @(
         @{ Log='Microsoft-Windows-SMBClient/Connectivity'; Ids=@(30800,30804,30806,30808); Match=$pattern; Label='SMB connectivity' }
@@ -178,6 +202,7 @@ function Read-BackupHistory ($Since, $Until) {
         try {
             $found = @(Get-BackupEvents $q.Log $q.Ids $Since $Until $q.Match)
             if (30800 -in $q.Ids) { $events = $found; $known = $true }
+            if (42 -in $q.Ids) { $power = $found }
             foreach ($id in $q.Ids) {
                 $n = @($found | Where-Object Id -eq $id).Count
                 $status = if ($n -and $id -in @(30800,30804,31001,1000)) { 'WARN' } else { 'INFO' }
@@ -188,6 +213,7 @@ function Read-BackupHistory ($Since, $Until) {
     $total = 0
     $bad = 0
     $paired = 0
+    $runWindows = [Collections.Generic.List[object]]::new()
     try {
         $root = Join-Path $env:ProgramData 'Acronis\TrueImageHome\Logs\ti_demon'
         $workerRoot = Join-Path $env:ProgramData 'Acronis\TrueImageHome\Logs\backup_worker'
@@ -222,6 +248,10 @@ function Read-BackupHistory ($Since, $Until) {
                 }
                 $total++
                 $result = Get-BackupResult $text
+                if ($times.Count) {
+                    $runWindows.Add(@{ Result = $(if ($result -eq 'Completed') { 'Completed' } elseif ($result -eq 'Unconfirmed') { 'Unconfirmed' } else { 'Failed' })
+                        Start = [datetime]::Parse($times[0].Value); End = [datetime]::Parse($times[$times.Count-1].Value) })
+                }
                 $age = ($Until.Date - $file.LastWriteTime.Date).Days
                 $status = switch ($result) {
                     Completed { 'PASS' }
@@ -241,6 +271,11 @@ function Read-BackupHistory ($Since, $Until) {
         }
     } catch { Add-BackupRow 'Backup logs unavailable' SKIP 0 }
     if (!$total) { Add-BackupRow 'No matching runs' SKIP 0 }
+    if ($total -and $power.Count -and $runWindows.Count) {
+        $o = Measure-BackupSleepOverlap $runWindows.ToArray() $power
+        Add-BackupRow 'Failed runs during sleep or right after wake' INFO $o.FailedNear
+        Add-BackupRow 'Completed runs during sleep or right after wake' INFO $o.CompletedNear
+    }
     if ($known -and $bad) { Add-BackupRow "Path failures with name errors / $bad" INFO $paired }
 }
 
