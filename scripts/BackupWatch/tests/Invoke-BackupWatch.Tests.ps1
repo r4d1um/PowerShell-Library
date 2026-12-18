@@ -65,4 +65,40 @@ Describe 'BackupWatch' {
         $labels | Should -Match '-IPv4'
         $labels | Should -Not -Match 'Share: '
     }
+    It 'accepts a full UNC path for the share and a UNC server' {
+        ConvertTo-BackupShare '\\nas.example\backup' 'nas.example' | Should -Be 'backup'
+        ConvertTo-BackupShare '\\NAS.example\backup\sub\dir' 'nas.example' | Should -Be 'backup'
+        ConvertTo-BackupShare '//nas.example/backup' 'nas.example' | Should -Be 'backup'
+        ConvertTo-BackupShare 'backup' 'nas.example' | Should -Be 'backup'
+        ConvertTo-BackupShare '\\other.example\backup' 'nas.example' | Should -Be '\\other.example\backup'
+        ConvertTo-BackupShare 'one\two' 'nas.example' | Should -Be 'one\two'
+        ConvertTo-BackupServer '\\nas.example' | Should -Be 'nas.example'
+        ConvertTo-BackupServer '\\nas.example\' | Should -Be 'nas.example'
+        ConvertTo-BackupServer 'nas.example' | Should -Be 'nas.example'
+        Test-BackupTarget 'nas.example' (ConvertTo-BackupShare '\\other.example\backup' 'nas.example') '192.0.2.10' | Should -BeFalse
+    }
+    It 'turns a relative report path into an absolute .json path' {
+        Push-Location $TestDrive
+        try {
+            $full = Resolve-BackupReport 'out'
+            [IO.Path]::IsPathRooted($full) | Should -BeTrue
+            $full | Should -BeLike '*out.json'
+            (Resolve-BackupReport '.\sub\r.json') | Should -BeLike '*r.json'
+            Resolve-BackupReport $null | Should -BeNullOrEmpty
+        } finally { Pop-Location }
+    }
+    It 'runs with a full UNC share and writes a relative report' {
+        Mock Test-PCWatchWindows { $true }
+        Mock Read-BackupHistory { }
+        Mock Invoke-BackupProbe { }
+        if (!(Get-Command Get-Service -ErrorAction SilentlyContinue)) { function global:Get-Service { } }
+        Mock Get-Service { @() }
+        Push-Location $TestDrive
+        try {
+            $data = Invoke-BackupDiagnostic 'nas.example' '\\nas.example\backup' '192.0.2.10' 1 1 1 'rel-report' $true $false $false | ConvertFrom-Json
+            ($data.Checks.Check -join '|') | Should -Match 'Share given as full path'
+            ($data.Checks.Check -join '|') | Should -Not -Match 'Target parameters.*FAIL'
+            Test-Path (Join-Path $TestDrive 'rel-report.json') | Should -BeTrue
+        } finally { Pop-Location }
+    }
 }
