@@ -6,12 +6,20 @@ a script's version is `$script:Version` at the top of the script, the module's v
 
 ## PowerShell-Library
 
+### 1.0.1 - 2026-12-18
+
+- BackupWatch 1.0.2: clearer target parameter failures; README note on script execution policy.
+
 ### 1.0.0 - 2026-12-15
 
 - First combined ZIP with all nine scripts, PCWatch.Core, documentation,
   tests, version inventory and SHA-256 checksums.
 
 ## BackupWatch
+
+### 1.0.2 - 2026-12-18
+
+- Name the missing or invalid target part (-Server, -Share, -IPv4) when Target parameters fails, without echoing values.
 
 ### 1.0.1 - 2026-12-15
 

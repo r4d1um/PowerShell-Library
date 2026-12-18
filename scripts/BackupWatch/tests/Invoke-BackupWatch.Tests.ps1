@@ -51,4 +51,18 @@ Describe 'BackupWatch' {
         $data | Should -Not -Match $Server
         ($data | ConvertFrom-Json).ExitCode | Should -Be 40
     }
+    It 'names each missing target part without echoing values' {
+        Mock Test-PCWatchWindows { $true }
+        Mock Invoke-BackupProbe { throw 'unexpected probe' }
+        $Server = $null
+        $Share = 'folder'
+        $IPv4 = 'PRIVATE_MARKER'
+        $Json = $true
+        $data = Invoke-BackupDiagnostic $Server $Share $IPv4 1 1 1 $null $Json $false $false
+        $data | Should -Not -Match 'PRIVATE_MARKER'
+        $labels = (($data | ConvertFrom-Json).Checks).Check -join '|'
+        $labels | Should -Match '-Server'
+        $labels | Should -Match '-IPv4'
+        $labels | Should -Not -Match 'Share: '
+    }
 }
