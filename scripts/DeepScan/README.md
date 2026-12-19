@@ -52,6 +52,12 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 | Recovery | Windows recovery environment on or off, restore points (none, or the newest is 60 days old) |
 | Processes | programs running from Temp / Downloads / Public; the log lists the largest RAM and CPU users and programs listening on the network (no addresses) |
 | Power plan, Certificates | "Power saver" on a PC without a battery; expired certificates in the personal and computer stores |
+| Clock | Windows Time service stopped or disabled, last synchronisation older than 7 days |
+| Proxy and hosts | a manual proxy or setup script, a proxy on this PC itself, a hosts file that redirects Windows, security or well-known site names |
+| Defender scan | no scan ever, or none for 30 days |
+| Hardware errors | memory test failures and WHEA hardware errors (memory, processor, bus) |
+| Printing and backup | print spooler stopped, jobs stuck for over a day, Windows Backup failures; the log shows whether File History runs |
+| Disk temperature | drives above 55 C (hard disk) or 70 C (SSD) |
 | Router | the router's own internet link status, last connection error and online time, asked by UPnP without a login (FRITZ!Box and others). "Not applicable" when the router has UPnP off. Not with `-NoNetwork`. |
 | Net quality | 20 pings each to the router and to the internet (packet loss, latency) and the answer time of up to 3 DNS servers; tells a bad link at home from a fault behind the router. About 10 seconds. Not with `-Quick` or `-NoNetwork`. |
 | Net setup | per adapter: connection, self-assigned 169.254 address, DHCP on/off, expired lease, default gateway, DNS servers (none, dead, set by hand), weak Wi-Fi signal, DHCP client warnings and errors |

@@ -317,6 +317,53 @@ Describe 'DeepScan boot, recovery, processes, power, certificates' {
     }
 }
 
+Describe 'DeepScan clock, proxy, hardware, backup, temperatures' {
+    It 'clock: stopped, disabled and stale sync' {
+        @(Get-ScanTimeFindings ([pscustomobject]@{ Running = $true; Disabled = $false; LastSyncDays = 1 }) $Ctx).Count | Should -Be 0
+        (Get-ScanTimeFindings ([pscustomobject]@{ Running = $false; Disabled = $true; LastSyncDays = $null }) $Ctx)[0].Title | Should -BeLike '*disabled*'
+        (Get-ScanTimeFindings ([pscustomobject]@{ Running = $false; Disabled = $false; LastSyncDays = $null }) $Ctx)[0].Title | Should -BeLike '*not running*'
+        (Get-ScanTimeFindings ([pscustomobject]@{ Running = $true; Disabled = $false; LastSyncDays = 30 }) $Ctx)[0].Title | Should -BeLike '*30 days*'
+    }
+    It 'hosts file: comments and localhost are not entries' {
+        $e = @(Get-ScanHostsEntries @('# comment', '127.0.0.1 localhost', '::1 localhost', '', '0.0.0.0 ads.example.com tracker.example.com # block', '10.0.0.5 nas'))
+        @($e | ForEach-Object Name) | Should -Be @('ads.example.com', 'tracker.example.com', 'nas')
+        @(Get-ScanHostsEntries @()).Count | Should -Be 0
+    }
+    It 'proxy and hosts: local proxy and redirected Windows names are problems' {
+        $f = @(Get-ScanProxyHostsFindings ([pscustomobject]@{ Proxy = $true; Pac = $true; LocalProxy = $true; HostsCount = 3; Suspicious = @('update.microsoft.com') }) $Ctx)
+        @($f | Where-Object Level -eq 'PROBLEM').Count | Should -Be 2
+        @($f).Count | Should -Be 3
+        (Get-ScanProxyHostsFindings ([pscustomobject]@{ Proxy = $true; Pac = $false; LocalProxy = $false; HostsCount = 0; Suspicious = @() }) $Ctx)[0].Level | Should -Be 'HINT'
+        @(Get-ScanProxyHostsFindings ([pscustomobject]@{ Proxy = $false; Pac = $false; LocalProxy = $false; HostsCount = 2; Suspicious = @() }) $Ctx).Count | Should -Be 0
+        (Get-ScanProxyHostsFindings ([pscustomobject]@{ Proxy = $false; Pac = $false; LocalProxy = $false; HostsCount = 40; Suspicious = @() }) $Ctx)[0].Title | Should -BeLike '*40 entries*'
+    }
+    It 'defender scan: never, old, recent' {
+        (Get-ScanDefenderScanFindings ([pscustomobject]@{ DaysSince = $null; RealTime = $true }) $Ctx)[0].Title | Should -BeLike '*never*'
+        (Get-ScanDefenderScanFindings ([pscustomobject]@{ DaysSince = 45; RealTime = $true }) $Ctx)[0].Title | Should -BeLike '*45 days*'
+        @(Get-ScanDefenderScanFindings ([pscustomobject]@{ DaysSince = 3; RealTime = $true }) $Ctx).Count | Should -Be 0
+    }
+    It 'hardware errors: memory test failure and WHEA counts' {
+        (Get-ScanHwErrorFindings ([pscustomobject]@{ Whea = 0; MemFail = 1; MemOk = 0 }) $Ctx)[0].Level | Should -Be 'PROBLEM'
+        (Get-ScanHwErrorFindings ([pscustomobject]@{ Whea = 2; MemFail = 0; MemOk = 1 }) $Ctx)[0].Level | Should -Be 'HINT'
+        (Get-ScanHwErrorFindings ([pscustomobject]@{ Whea = 9; MemFail = 0; MemOk = 0 }) $Ctx)[0].Level | Should -Be 'PROBLEM'
+        @(Get-ScanHwErrorFindings ([pscustomobject]@{ Whea = 0; MemFail = 0; MemOk = 2 }) $Ctx).Count | Should -Be 0
+    }
+    It 'printing and backup: spooler, stuck jobs, failed backups, details line' {
+        $raw = [pscustomobject]@{ SpoolerStopped = $true; StuckJobs = 2; FileHistoryRunning = $false; BackupFailures = 3 }
+        @(Get-ScanPrintBackupFindings $raw $Ctx).Count | Should -Be 3
+        @(Get-ScanPrintBackupFindings ([pscustomobject]@{ SpoolerStopped = $false; StuckJobs = 0; FileHistoryRunning = $true; BackupFailures = 0 }) $Ctx).Count | Should -Be 0
+        @(Get-ScanPrintBackupDetails $raw $Ctx)[0] | Should -BeLike '*service stopped*'
+    }
+    It 'disk temperature: other limits for hard disks and SSDs' {
+        @(Get-ScanDiskTempFindings ([pscustomobject]@{ Disks = @([pscustomobject]@{ Name = 'a'; Type = 'SSD'; Celsius = 60 }, [pscustomobject]@{ Name = 'b'; Type = 'HDD'; Celsius = 40 }) }) $Ctx).Count | Should -Be 0
+        (Get-ScanDiskTempFindings ([pscustomobject]@{ Disks = @([pscustomobject]@{ Name = 'a'; Type = 'SSD'; Celsius = 75 }, [pscustomobject]@{ Name = 'b'; Type = 'HDD'; Celsius = 56 }) }) $Ctx)[0].Title | Should -BeLike '*2 drive(s)*'
+    }
+    It 'the plan holds the six new modules' {
+        $names = @(Get-ScanModules ([pscustomobject]@{ Quick = $false; NoNetwork = $true }) | ForEach-Object { $_.Name })
+        foreach ($n in 'Clock', 'Proxy and hosts', 'Defender scan', 'Hardware errors', 'Printing and backup', 'Disk temperature') { $names | Should -Contain $n }
+    }
+}
+
 Describe 'DeepScan network details' {
     BeforeAll {
         $script:NetRaw = [pscustomobject]@{
