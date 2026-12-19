@@ -70,6 +70,97 @@ Describe 'DeepScan analysers' {
     }
 }
 
+Describe 'DeepScan stability, CPU, security details' {
+    It 'stability: low average is a problem, single low days a hint, good days quiet' {
+        $d = { param($v) @($v | ForEach-Object -Begin { $i = 0 } -Process { $i++; [pscustomobject]@{ Day = ([datetime]'2026-01-01').AddDays($i); Index = $_ } }) }
+        (Get-ScanStabilityFindings ([pscustomobject]@{ Days = (& $d 3, 4, 4.5) }) $Ctx)[0].Level | Should -Be 'PROBLEM'
+        $h = @(Get-ScanStabilityFindings ([pscustomobject]@{ Days = (& $d 9, 9, 9, 4) }) $Ctx)
+        $h[0].Level | Should -Be 'HINT'
+        $h[0].Title | Should -BeLike '*1 day(s)*worst 4*'
+        @(Get-ScanStabilityFindings ([pscustomobject]@{ Days = (& $d 9, 8.5, 10) }) $Ctx).Count | Should -Be 0
+    }
+    It 'cpu: throttling events and temperature' {
+        (Get-ScanCpuFindings ([pscustomobject]@{ Throttle = 168; TempC = $null }) $Ctx)[0].Title | Should -BeLike '*168 time(s)*'
+        @(Get-ScanCpuFindings ([pscustomobject]@{ Throttle = 2; TempC = 40 }) $Ctx).Count | Should -Be 0
+        (Get-ScanCpuFindings ([pscustomobject]@{ Throttle = 0; TempC = 90 }) $Ctx)[0].Level | Should -Be 'PROBLEM'
+        (Get-ScanCpuFindings ([pscustomobject]@{ Throttle = 0; TempC = 78 }) $Ctx)[0].Level | Should -Be 'HINT'
+    }
+    It 'events: the throttling warning is left to the CPU module' {
+        $r = @(Get-ScanEventFindings (New-Raw -Sys (New-Evt 'Microsoft-Windows-Kernel-Processor-Power' 37 '' 60)) $Ctx)
+        $r.Count | Should -Be 0
+    }
+    It 'security details: threats, risky exclusions, RDP, guest, passwords, shares' {
+        $quiet = [pscustomobject]@{ Threats = 0; ThreatNames = @(); Exclusions = 0; RiskyExclusions = 0; RdpOn = $false; RdpNoNla = $false; GuestOn = $false; NoPassword = 0; Shares = @() }
+        @(Get-ScanSecurityDetailFindings $quiet $Ctx).Count | Should -Be 0
+        $bad = [pscustomobject]@{ Threats = 2; ThreatNames = @('Evil.A'); Exclusions = 3; RiskyExclusions = 1; RdpOn = $true; RdpNoNla = $true; GuestOn = $true; NoPassword = 1; Shares = @('Data') }
+        $f = @(Get-ScanSecurityDetailFindings $bad $Ctx)
+        @($f | Where-Object Level -eq 'PROBLEM').Count | Should -Be 4
+        ($f | Where-Object Title -like '*Evil.A*') | Should -Not -BeNullOrEmpty
+        $unknown = [pscustomobject]@{ Threats = $null; ThreatNames = @(); Exclusions = $null; RiskyExclusions = 0; RdpOn = $null; RdpNoNla = $null; GuestOn = $null; NoPassword = $null; Shares = $null }
+        @(Get-ScanSecurityDetailFindings $unknown $Ctx).Count | Should -Be 0
+    }
+}
+
+Describe 'DeepScan autostart, file system, age' {
+    It 'finds the program of a Run value' {
+        Get-ScanExePath '"C:\Program Files\App\app.exe" /silent' | Should -Be 'C:\Program Files\App\app.exe'
+        Get-ScanExePath 'C:\Tools\x.exe -a -b' | Should -Be 'C:\Tools\x.exe'
+        Get-ScanExePath 'cmd /c start C:\y\z.bat' | Should -BeNullOrEmpty
+        Get-ScanExePath 'rundll32.exe x.dll,Run' | Should -BeNullOrEmpty
+    }
+    It 'knows risky folders' {
+        Test-ScanRiskyPath 'C:\Users\a\AppData\Local\Temp\x.exe' | Should -BeTrue
+        Test-ScanRiskyPath 'C:\Users\a\Downloads\x.exe' | Should -BeTrue
+        Test-ScanRiskyPath 'D:\' | Should -BeTrue
+        Test-ScanRiskyPath 'C:\Program Files\App\app.exe' | Should -BeFalse
+        Test-ScanRiskyPath 'C:\Users\a\AppData\Local\Programs\Teams\t.exe' | Should -BeFalse
+    }
+    It 'autostart: risky is a problem, missing a hint' {
+        $raw = [pscustomobject]@{ Entries = @(
+            [pscustomobject]@{ Name = 'Good'; Where = 'HKLM'; Exists = $true; Risky = $false }
+            [pscustomobject]@{ Name = 'Gone'; Where = 'HKCU'; Exists = $false; Risky = $false }
+            [pscustomobject]@{ Name = 'Sketchy'; Where = 'HKCU'; Exists = $true; Risky = $true }) }
+        $f = @(Get-ScanAutostartFindings $raw $Ctx)
+        ($f | Where-Object Level -eq 'PROBLEM').Title | Should -BeLike '*Sketchy*'
+        ($f | Where-Object Level -eq 'HINT').Title | Should -BeLike '*Gone*'
+        @(Get-ScanAutostartFindings ([pscustomobject]@{ Entries = @($raw.Entries[0]) }) $Ctx).Count | Should -Be 0
+    }
+    It 'reads the TRIM state' {
+        Get-ScanTrimState 'NTFS DisableDeleteNotify = 0 (Disabled)' | Should -BeTrue
+        Get-ScanTrimState 'DisableDeleteNotify = 1' | Should -BeFalse
+        Get-ScanTrimState 'nothing' | Should -BeNullOrEmpty
+    }
+    It 'file system: dirty bit, scan result, TRIM off, old disk, BitLocker off' {
+        $raw = [pscustomobject]@{ Volumes = @([pscustomobject]@{ Letter = 'C'; Dirty = $true; Scan = 'NoErrorsFound' }, [pscustomobject]@{ Letter = 'D'; Dirty = $false; Scan = 'ErrorsFound' })
+            HasSsd = $true; Trim = $false; PowerOn = @([pscustomobject]@{ Name = 'Old'; Hours = 52000 }); SystemDriveProtection = 'Off'; ScanRan = $true }
+        $f = @(Get-ScanFileSystemFindings $raw $Ctx)
+        @($f | Where-Object Level -eq 'PROBLEM').Count | Should -Be 2
+        @($f | Where-Object Level -eq 'HINT').Count | Should -Be 3
+        $ok = [pscustomobject]@{ Volumes = @([pscustomobject]@{ Letter = 'C'; Dirty = $false; Scan = 'NoErrorsFound' }); HasSsd = $true; Trim = $true; PowerOn = @(); SystemDriveProtection = 'On'; ScanRan = $true }
+        @(Get-ScanFileSystemFindings $ok $Ctx).Count | Should -Be 0
+    }
+    It 'age: support end by build, edition, BIOS, drivers' {
+        $b = { param($build, $business = $false) [pscustomobject]@{ Build = $build; Business = $business; BiosAgeDays = 100; Drivers = @() } }
+        (Get-ScanAgeFindings (& $b 26100) $Ctx)[0].Title | Should -BeLike '*Windows 11 24H2*no longer gets security updates*'
+        @(Get-ScanAgeFindings (& $b 26100 $true) $Ctx).Count | Should -Be 0
+        @(Get-ScanAgeFindings (& $b 99999) $Ctx).Count | Should -Be 0
+        (Get-ScanAgeFindings (& $b 19000) $Ctx)[0].Level | Should -Be 'PROBLEM'
+        $raw = [pscustomobject]@{ Build = 99999; Business = $false; BiosAgeDays = 2000
+            Drivers = @([pscustomobject]@{ Class = 'DISPLAY'; Name = 'GPU'; Provider = 'NVIDIA'; AgeDays = 1500; Signed = $true }
+                        [pscustomobject]@{ Class = 'SYSTEM'; Name = 'Inbox'; Provider = 'Microsoft'; AgeDays = 6000; Signed = $true }
+                        [pscustomobject]@{ Class = 'USB'; Name = 'Odd'; Provider = 'Acme'; AgeDays = 10; Signed = $false }) }
+        $f = @(Get-ScanAgeFindings $raw $Ctx)
+        ($f | Where-Object Title -like '*BIOS*') | Should -Not -BeNullOrEmpty
+        ($f | Where-Object Title -like '*over 3 years old: GPU*') | Should -Not -BeNullOrEmpty
+        ($f | Where-Object Title -like '*unsigned*Odd*') | Should -Not -BeNullOrEmpty
+        ($f | Where-Object Title -like '*Inbox*') | Should -BeNullOrEmpty
+    }
+    It 'the plan holds the new modules' {
+        $names = @(Get-ScanModules ([pscustomobject]@{ Quick = $false; NoNetwork = $true }) | ForEach-Object { $_.Name })
+        foreach ($n in 'Stability index', 'CPU throttling', 'Security details', 'Autostart entries', 'Age and support', 'File system') { $names | Should -Contain $n }
+    }
+}
+
 Describe 'DeepScan network setup' {
     BeforeAll {
         function New-Nic ($Kind = 'Ethernet', $Status = 'Up', $Usable = $true, $Apipa = $false, $Gw = 1, $Dhcp = $true, $Lease = $false, $Dns = 2, $Ans = 2, $Static = $false) {
