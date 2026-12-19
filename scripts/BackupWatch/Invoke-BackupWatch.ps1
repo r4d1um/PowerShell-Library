@@ -13,9 +13,9 @@ param(
     [ValidateRange(1,30)][int]$Days = 10,
     [ValidateRange(1,120)][int]$Samples = 1,
     [ValidateRange(1,600)][int]$IntervalSeconds = 30,
-    [string]$Report, [switch]$Json, [switch]$PreflightOnly, [switch]$NoRollback
+    [string]$Report, [switch]$Json, [switch]$PreflightOnly, [switch]$NoRollback, [switch]$NoOpen
 )
-$script:Version = '1.3.0'
+$script:Version = '1.4.0'
 Import-Module (Join-Path $PSScriptRoot '../../modules/PCWatch.Core/PCWatch.Core.psd1') -ErrorAction Stop
 
 [Flags()] enum BackupState {
@@ -138,6 +138,15 @@ function Measure-BackupSleepOverlap ($Runs, $PowerEvents, [int]$GraceMinutes = 5
         elseif ($run.Result -ne 'Unconfirmed') { $r.Failed++; if ($near) { $r.FailedNear++ } }
     }
     return $r
+}
+
+function Test-DesktopSession { return [Environment]::UserInteractive }
+
+function Open-ReportFolder ($Path, $Disabled) {
+    # Show the new report in Explorer (selected), so it is easy to find and send.
+    # Never in -Json runs, with -NoOpen, off Windows or without a desktop session.
+    if ($Disabled -or !$Path -or !(Test-PCWatchWindows) -or !(Test-DesktopSession)) { return }
+    try { Start-Process -FilePath 'explorer.exe' -ArgumentList ('/select,"{0}"' -f $Path) } catch { return }
 }
 
 function Add-BackupRow ($Label, $Status, [int]$Count = 1) {
@@ -280,7 +289,7 @@ function Read-BackupHistory ($Since, $Until) {
 }
 
 function Invoke-BackupDiagnostic {
-    param($Server, $Share, $IPv4, $Days, $Samples, $IntervalSeconds, $Report, $Json, $PreflightOnly, $NoRollback)
+    param($Server, $Share, $IPv4, $Days, $Samples, $IntervalSeconds, $Report, $Json, $PreflightOnly, $NoRollback, $NoOpen = $false)
     $rows = [Collections.Generic.List[object]]::new()
     $until = Get-Date
     $Server = ConvertTo-BackupServer $Server
@@ -342,6 +351,7 @@ function Invoke-BackupDiagnostic {
         Version=$script:Version; PreflightOnly=$only; ExitCode=$ctx.ExitCode
         Mask=[long]$ctx.State; Days=$Days; Checks=$rows.ToArray()
     }
+    $written = $false
     if ($windows -and $Report -and !$WhatIfPreference -and !$PreflightOnly) {
         try {
             if (![IO.Path]::IsPathRooted($Report) -or $Report -notmatch '^([a-zA-Z]:[\\/]|/).+\.json$') { throw 'Invalid report path' }
@@ -349,6 +359,7 @@ function Invoke-BackupDiagnostic {
             try {
                 $bytes = [Text.Encoding]::UTF8.GetBytes(($result | ConvertTo-Json -Depth 5))
                 $stream.Write($bytes,0,$bytes.Length)
+                $written = $true
             } finally { $stream.Dispose() }
         } catch {
             Add-BackupRow 'Cannot create report; use a new local JSON path' FAIL
@@ -359,12 +370,12 @@ function Invoke-BackupDiagnostic {
     if ($Json) { $result | ConvertTo-Json -Depth 5 }
     else {
         Write-Host ('  ----  Exit {0}  |  Mask {1}  |  {2} checks' -f $result.ExitCode,$result.Mask,$rows.Count)
-        if ($Report -and (Test-Path -LiteralPath $Report -PathType Leaf)) { Write-Host "  Report: $Report" }
+        if ($written) { Write-Host "  Report: $Report"; Open-ReportFolder $Report $NoOpen }
     }
     $script:BackupExit = $result.ExitCode
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
-    Invoke-BackupDiagnostic $Server $Share $IPv4 $Days $Samples $IntervalSeconds $Report $Json $PreflightOnly $NoRollback
+    Invoke-BackupDiagnostic $Server $Share $IPv4 $Days $Samples $IntervalSeconds $Report $Json $PreflightOnly $NoRollback $NoOpen
     exit $script:BackupExit
 }

@@ -63,6 +63,9 @@ to check inputs and OS only. No tasks to undo with `-NoRollback`.
   If only name resolution fails, compare with a separate IPv4 test job.
   For interrupted runs review shutdown timing. Investigate service crashes separately.
 
+After a report was written, the Explorer opens with it selected (`-NoOpen` switches that off;
+never with `-Json`).
+
 ## Privacy
 
 The optional report requires a new absolute local JSON path. Existing files

@@ -24,6 +24,8 @@
     Only check that the log folder exists.
 .PARAMETER NoRollback
     Kept for the common interface; there is nothing to roll back.
+.PARAMETER NoOpen
+    Do not open the folder of a new report in the Explorer.
 .OUTPUTS
     Exit code 0 healthy, 10 log folder missing, 40 review the findings.
 .EXAMPLE
@@ -36,9 +38,9 @@ param(
     [string]$LogRoot = (Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'Acronis\TrueImageHome\Logs'),
     [ValidateRange(1,90)][int]$Days = 14,
     [ValidateRange(1,90)][int]$StaleDays = 3,
-    [string]$Report, [switch]$Json, [switch]$PreflightOnly, [switch]$NoRollback
+    [string]$Report, [switch]$Json, [switch]$PreflightOnly, [switch]$NoRollback, [switch]$NoOpen
 )
-$script:Version = '1.0.0'
+$script:Version = '1.1.0'
 Import-Module (Join-Path $PSScriptRoot '../../modules/PCWatch.Core/PCWatch.Core.psd1') -ErrorAction Stop
 
 [Flags()] enum AcronisLogState {
@@ -211,6 +213,15 @@ function Get-AcronisFindings ($S) {
     return $f.ToArray()
 }
 
+function Test-DesktopSession { return [Environment]::UserInteractive }
+
+function Open-ReportFolder ($Path, $Disabled) {
+    # Show the new report in Explorer (selected), so it is easy to find and send.
+    # Never in -Json runs, with -NoOpen, off Windows or without a desktop session.
+    if ($Disabled -or !$Path -or !(Test-PCWatchWindows) -or !(Test-DesktopSession)) { return }
+    try { Start-Process -FilePath 'explorer.exe' -ArgumentList ('/select,"{0}"' -f $Path) } catch { return }
+}
+
 function New-AcronisBar ([int]$Percent, [int]$Width = 30) {
     $filled = [int][math]::Round($Width * [math]::Min(100, [math]::Max(0, $Percent)) / 100)
     return '[' + ('#' * $filled) + ('-' * ($Width - $filled)) + ']'
@@ -268,7 +279,7 @@ function Write-AcronisScreen ($S, $Rows, $Verdict) {
 }
 
 function Invoke-AcronisDiagnostic {
-    param($LogRoot, $Days, $StaleDays, $Report, $Json, $PreflightOnly, $NoRollback)
+    param($LogRoot, $Days, $StaleDays, $Report, $Json, $PreflightOnly, $NoRollback, $NoOpen = $false)
     $until = Get-Date
     $rootOk = Test-Path -LiteralPath $LogRoot -PathType Container
     $state = @{ Runs = $false; Fresh = $false; Clean = $false }
@@ -320,6 +331,7 @@ function Invoke-AcronisDiagnostic {
             [ordered]@{ Day = $_.Day; Completed = $_.Completed; Failed = $_.Failed; Interrupted = $_.Interrupted; Unconfirmed = $_.Unconfirmed }
         })
     }
+    $written = $false
     if ($Report -and !$only) {
         try {
             if (![IO.Path]::IsPathRooted($Report) -or $Report -notmatch '\.json$') { throw 'Invalid report path' }
@@ -327,6 +339,7 @@ function Invoke-AcronisDiagnostic {
             try {
                 $bytes = [Text.Encoding]::UTF8.GetBytes(($result | ConvertTo-Json -Depth 6))
                 $stream.Write($bytes, 0, $bytes.Length)
+                $written = $true
             } finally { $stream.Dispose() }
         } catch {
             $rows.Add([pscustomobject]@{ Check = 'Cannot create report; use a new absolute .json path'; Status = 'FAIL'; Count = 0 })
@@ -341,6 +354,7 @@ function Invoke-AcronisDiagnostic {
         $screen | Add-Member -NotePropertyName Days -NotePropertyValue $Days
         Write-AcronisScreen $screen $rows $result.Verdict
         Write-Host ('  ----  Exit {0}  |  Mask {1}  |  {2} checks' -f $result.ExitCode, $result.Mask, $rows.Count)
+        if ($written) { Write-Host "  Report: $Report"; Open-ReportFolder $Report $NoOpen }
     } else {
         foreach ($r in $rows) { Write-Host ('  [{0,-4}]  {1,-58} {2,5}' -f $r.Status, $r.Check, $r.Count) }
         Write-Host ('  ----  Exit {0}  |  Mask {1}' -f $result.ExitCode, $result.Mask)
@@ -349,6 +363,6 @@ function Invoke-AcronisDiagnostic {
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
-    Invoke-AcronisDiagnostic $LogRoot $Days $StaleDays $Report $Json $PreflightOnly $NoRollback
+    Invoke-AcronisDiagnostic $LogRoot $Days $StaleDays $Report $Json $PreflightOnly $NoRollback $NoOpen
     exit $script:AcronisExit
 }

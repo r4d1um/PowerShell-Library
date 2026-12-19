@@ -29,6 +29,8 @@
     stopped and tell Windows to restart it after a crash (three tries, one minute apart).
     Needs an administrator window (use Start-BackupDoctor-Repair.cmd). Asks before it changes
     anything; if a step fails, everything this run changed is undone.
+.PARAMETER NoOpen
+    Do not open the folder of the new report in the Explorer.
 .PARAMETER Yes
     Ask nothing: use the most frequent target found and the name's IPv4.
 .PARAMETER Json
@@ -48,9 +50,9 @@ param(
     [ValidateRange(1,30)][int]$Days = 10,
     [ValidateRange(1,20)][int]$Samples = 3,
     [ValidateRange(1,600)][int]$IntervalSeconds = 20,
-    [string]$ReportDir, [switch]$Repair, [switch]$Yes, [switch]$Json, [switch]$PreflightOnly, [switch]$NoRollback
+    [string]$ReportDir, [switch]$Repair, [switch]$Yes, [switch]$Json, [switch]$PreflightOnly, [switch]$NoRollback, [switch]$NoOpen
 )
-$script:Version = '1.2.1'
+$script:Version = '1.3.0'
 Import-Module (Join-Path $PSScriptRoot '../../modules/PCWatch.Core/PCWatch.Core.psd1') -ErrorAction Stop
 
 [Flags()] enum DoctorState {
@@ -184,6 +186,15 @@ function Get-DoctorRepairTasks ($Info) {
             Undo = { Stop-Service -Name $script:RepairService -Force -ErrorAction SilentlyContinue } }
     }
     return $tasks
+}
+
+function Test-DesktopSession { return [Environment]::UserInteractive }
+
+function Open-ReportFolder ($Path, $Disabled) {
+    # Show the new report in Explorer (selected), so it is easy to find and send.
+    # Never in -Json runs, with -NoOpen, off Windows or without a desktop session.
+    if ($Disabled -or !$Path -or !(Test-PCWatchWindows) -or !(Test-DesktopSession)) { return }
+    try { Start-Process -FilePath 'explorer.exe' -ArgumentList ('/select,"{0}"' -f $Path) } catch { return }
 }
 
 function Test-DoctorYes ($Answer) { return [bool]($Answer -match '^\s*(y|yes|j|ja)\s*$') }
@@ -420,7 +431,7 @@ function Read-DoctorChoice ($Candidates, $ParamServer, $ParamShare) {
 }
 
 function Invoke-BackupDoctor {
-    param($Server, $Share, $IPv4, $Days, $Samples, $IntervalSeconds, $ReportDir, $Yes, $Json, $PreflightOnly, $NoRollback, $LogRoot, $Repair = $false)
+    param($Server, $Share, $IPv4, $Days, $Samples, $IntervalSeconds, $ReportDir, $Yes, $Json, $PreflightOnly, $NoRollback, $LogRoot, $Repair = $false, $NoOpen = $false)
     $script:DoctorQuiet = [bool]$Json
     $windows = Test-PCWatchWindows
     $tools = (Test-Path -LiteralPath (Join-Path $PSScriptRoot '../AcronisLogWatch/Invoke-AcronisLogWatch.ps1')) -and
@@ -547,7 +558,7 @@ function Invoke-BackupDoctor {
     elseif ($state.Done) {
         Write-DoctorScreen $diagnosis $verdict $acronis $backup $extra
         if ($repairNote) { Write-Host ('  ' + $repairNote) -ForegroundColor $(if ($repairNote -like '*failed*') { 'Red' } else { 'Cyan' }) }
-        if ($reportPath) { Write-Host "  Report: $reportPath" -ForegroundColor DarkGray }
+        if ($reportPath) { Write-Host "  Report: $reportPath" -ForegroundColor DarkGray; Open-ReportFolder $reportPath $NoOpen }
         Write-Host ('  ----  Exit {0}  |  Mask {1}' -f $exit, $result.Mask) -ForegroundColor DarkGray
     } else {
         $what = if (!$windows) { 'This script needs Windows.' } elseif (!$tools) { 'AcronisLogWatch and BackupWatch must stay next to this script (keep the folder tree together).' } else { 'Preflight passed.' }
@@ -558,6 +569,6 @@ function Invoke-BackupDoctor {
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
-    Invoke-BackupDoctor $Server $Share $IPv4 $Days $Samples $IntervalSeconds $ReportDir $Yes $Json $PreflightOnly $NoRollback $null $Repair
+    Invoke-BackupDoctor $Server $Share $IPv4 $Days $Samples $IntervalSeconds $ReportDir $Yes $Json $PreflightOnly $NoRollback $null $Repair $NoOpen
     exit $script:DoctorExit
 }

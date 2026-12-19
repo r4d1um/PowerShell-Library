@@ -71,4 +71,25 @@ Describe 'AcronisLogWatch' {
         $again = Invoke-AcronisDiagnostic $script:Root 5 3 $report $true $false $false | ConvertFrom-Json
         $again.Checks.Check | Should -Contain 'Cannot create report; use a new absolute .json path'
     }
+    It 'opens the report folder with the file selected, unless told not to' {
+        Mock Test-PCWatchWindows { $true }
+        Mock Test-DesktopSession { $true }
+        Mock Start-Process { }
+        Open-ReportFolder 'C:\\Temp\\r.json' $false
+        Should -Invoke Start-Process -Times 1 -ParameterFilter { $FilePath -eq 'explorer.exe' -and $ArgumentList -eq '/select,"C:\\Temp\\r.json"' }
+        Open-ReportFolder 'C:\\Temp\\r.json' $true
+        Open-ReportFolder $null $false
+        Should -Invoke Start-Process -Times 1
+    }
+    It 'does not open Explorer without Windows or a desktop session' {
+        Mock Test-PCWatchWindows { $false }
+        Mock Test-DesktopSession { $true }
+        Mock Start-Process { }
+        Open-ReportFolder 'C:\\Temp\\r.json' $false
+        Should -Invoke Start-Process -Times 0
+        Mock Test-PCWatchWindows { $true }
+        Mock Test-DesktopSession { $false }
+        Open-ReportFolder 'C:\\Temp\\r.json' $false
+        Should -Invoke Start-Process -Times 0
+    }
 }
