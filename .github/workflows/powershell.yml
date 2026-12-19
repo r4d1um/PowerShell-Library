@@ -142,7 +142,7 @@ jobs:
             fi
           fi
           (cd dist && sha256sum --check *.zip.sha256)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: PowerShell-Library-${{ steps.build.outputs.version }}
           path: dist/*
@@ -156,7 +156,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: PowerShell-Library-${{ needs.bundle.outputs.version }}
           path: dist
