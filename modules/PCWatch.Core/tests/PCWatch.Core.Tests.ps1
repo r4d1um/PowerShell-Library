@@ -653,7 +653,8 @@ Describe 'Lockdown with real NTFS ACLs' -Skip:(-not $script:RealAcl) {
         InModuleScope PCWatch.Core -Parameters @{ D = $script:dir } {
             param($D)
             Set-PCWatchLockdown $D
-            (Get-PCWatchAclProblem $D $script:WriteBits -RequireProtected) | Should -BeNullOrEmpty
+            $problem = Get-PCWatchAclProblem $D $script:WriteBits -RequireProtected
+            if ($problem) { throw ($problem + "`n" + ((& icacls.exe $D) -join "`n") + "`n" + ((Get-Acl -LiteralPath $D).Access | ForEach-Object { '{0} {1} {2} inh={3}' -f $_.IdentityReference, $_.FileSystemRights, $_.AccessControlType, $_.IsInherited }) -join "`n") }
             Test-PCWatchLockdown $D | Should -BeTrue
             ((Test-PCWatchCodeTree $D) -join '; ') | Should -BeNullOrEmpty
         }
