@@ -6,6 +6,10 @@ a script's version is `$script:Version` at the top of the script, the module's v
 
 ## PowerShell-Library
 
+### 2.6.0 - 2026-12-19
+
+- DeepScan 1.2.0: the outage list and live test of NetDoctor are part of the DeepScan log ("Details: Network"), also without findings. NetDoctor 1.1.0: new -NoLog, CauseText in the JSON.
+
 ### 2.5.0 - 2026-12-19
 
 - DeepScan 1.1.0: new module "Net setup" (adapter state, 169.254 address, DHCP and lease, gateway, DNS servers, Wi-Fi signal, DHCP client events).
@@ -88,6 +92,10 @@ a script's version is `$script:Version` at the top of the script, the module's v
 
 ## DeepScan
 
+### 1.2.0 - 2026-12-19
+
+- New "Details" sections in the log: for the Network module the NetDoctor outage list with causes and the live test, also when nothing was found. NetDoctor runs with -NoLog, so there is one log file.
+
 ### 1.1.0 - 2026-12-19
 
 - New module "Net setup": per connected adapter a self-assigned 169.254 address, no address, DHCP off, expired lease, missing default gateway, no or dead DNS server, DNS set by hand, weak Wi-Fi signal; DHCP client warnings and errors of the period. Complements the NetDoctor module (outages, live test).
@@ -105,6 +113,10 @@ a script's version is `$script:Version` at the top of the script, the module's v
 - First release: eleven scan modules with PROBLEM and HINT findings, a "Not checked" list for modules that could not run, -Quick, -NoNetwork, -Days, log file and Explorer.
 
 ## NetDoctor
+
+### 1.1.0 - 2026-12-19
+
+- New -NoLog (no log file, no Explorer); the JSON outages carry CauseText.
 
 ### 1.0.0 - 2026-12-19
 

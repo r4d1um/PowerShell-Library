@@ -40,7 +40,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 | Security | Defender real-time protection and signatures, firewall, UAC, SMBv1, Secure Boot, activation |
 | Battery | wear of the battery (laptops) |
 | Net setup | per adapter: connection, self-assigned 169.254 address, DHCP on/off, expired lease, default gateway, DNS servers (none, dead, set by hand), weak Wi-Fi signal, DHCP client warnings and errors |
-| Network | the [NetDoctor](../NetDoctor/) analysis (outages with causes, DNS, live test) |
+| Network | the [NetDoctor](../NetDoctor/) analysis (outages with causes, DNS, live test). Its outage list and live test are copied into the DeepScan log as "Details: Network", also when nothing was found, so one file is enough. NetDoctor runs without a log of its own. |
 
 Findings are PROBLEM (act now) or HINT (look at it). A module that cannot run (no
 administrator rights, log switched off, no such hardware) is listed under "Not checked" and
