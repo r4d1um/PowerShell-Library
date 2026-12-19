@@ -107,7 +107,18 @@ Describe 'SleepWatch' {
         $few = $sum.PSObject.Copy()
         $few.StandbyShare = 10
         $few.Situations = @([pscustomobject]@{ Name = 'DuringStandby'; Label = 'x'; Completed = 0; Failed = 3 })
-        ((@(Get-SleepDiagnosis $few $script:NoConfig)).Title -join '|') | Should -Match 'only 10% of the time'
+        $fd = @(Get-SleepDiagnosis $few $script:NoConfig)
+        ($fd.Title -join '|') | Should -Match 'only 10% of the time'
+        ($fd | Where-Object Title -like 'Confirmed:*').Level | Should -Be 'PROBLEM'
+    }
+    It 'needs failures clearly above the standby share before it confirms standby' {
+        $close = [pscustomobject]@{ Completed = 0; Failed = 4; PowerKnown = $true; StandbyKnown = $true; StandbyShare = 48
+            Situations = @([pscustomobject]@{ Name = 'DuringStandby'; Label = 'x'; Completed = 0; Failed = 3 }, [pscustomobject]@{ Name = 'Awake'; Label = 'y'; Completed = 0; Failed = 1 }) }
+        $d = @(Get-SleepDiagnosis $close $script:NoConfig)
+        $d.Level | Should -Not -Contain 'PROBLEM'
+        $real = [pscustomobject]@{ Completed = 3; Failed = 8; PowerKnown = $true; StandbyKnown = $true; StandbyShare = 41
+            Situations = @([pscustomobject]@{ Name = 'DuringStandby'; Label = 'x'; Completed = 0; Failed = 7 }, [pscustomobject]@{ Name = 'Awake'; Label = 'y'; Completed = 3; Failed = 1 }) }
+        (@(Get-SleepDiagnosis $real $script:NoConfig) | Where-Object Title -like 'Confirmed:*').Level | Should -Be 'PROBLEM'
     }
     It 'names the settings that cause sleep, and only when backups failed' {
         $p = @((New-Power 42 2), (New-Power 107 4))
