@@ -52,7 +52,7 @@ param(
     [ValidateRange(1,600)][int]$IntervalSeconds = 20,
     [string]$ReportDir, [switch]$Repair, [switch]$Yes, [switch]$Json, [switch]$PreflightOnly, [switch]$NoRollback, [switch]$NoOpen
 )
-$script:Version = '1.3.0'
+$script:Version = '1.4.0'
 Import-Module (Join-Path $PSScriptRoot '../../modules/PCWatch.Core/PCWatch.Core.psd1') -ErrorAction Stop
 
 [Flags()] enum DoctorState {
@@ -162,8 +162,11 @@ function Set-AcronisRestartOnCrash ($Name) {
 
 function Restore-AcronisFailureBytes ($Name, $Bytes) {
     $key = "HKLM:\SYSTEM\CurrentControlSet\Services\$Name"
-    if ($null -eq $Bytes) { Remove-ItemProperty -LiteralPath $key -Name FailureActions -ErrorAction SilentlyContinue }
-    else { Set-ItemProperty -LiteralPath $key -Name FailureActions -Value ([byte[]]$Bytes) -Type Binary }
+    if ($null -eq $Bytes) {
+        # nothing there before this run: remove what the run wrote (a failure is not hidden)
+        if (Get-ItemProperty -LiteralPath $key -Name FailureActions -ErrorAction SilentlyContinue) {
+            Remove-ItemProperty -LiteralPath $key -Name FailureActions -ErrorAction Stop }
+    } else { Set-ItemProperty -LiteralPath $key -Name FailureActions -Value ([byte[]]$Bytes) -Type Binary }
 }
 
 function Get-DoctorRepairTasks ($Info) {
@@ -183,9 +186,19 @@ function Get-DoctorRepairTasks ($Info) {
         $tasks += @{ State = [DoctorState]::ServiceStarted; Phase = 'Execute'
             Run = { Start-Service -Name $script:RepairService -ErrorAction Stop }
             Verify = { Start-Sleep -Seconds 3; (Get-AcronisServiceInfo $script:RepairService).Status -eq 'Running' }
-            Undo = { Stop-Service -Name $script:RepairService -Force -ErrorAction SilentlyContinue } }
+            Undo = { Stop-Service -Name $script:RepairService -Force -ErrorAction Stop } }
     }
     return $tasks
+}
+
+function Get-DoctorRepairNote ([bool]$Failed, $Rollback) {
+    if (!$Failed) { return 'Repair done: the service runs and restarts after a crash.' }
+    switch ($Rollback.Status) {
+        'Complete'   { 'Repair failed; the changes were undone.' }
+        'Skipped'    { 'Repair failed; -NoRollback was given, so the changes were kept.' }
+        'Incomplete' { 'Repair failed and could not be fully undone ({0}); check the Acronis service settings.' -f ((@($Rollback.Failed) + @($Rollback.Kept)) -join ', ') }
+        default      { 'Repair failed before anything was changed.' }
+    }
 }
 
 function Test-DesktopSession { return [Environment]::UserInteractive }
@@ -523,11 +536,12 @@ function Invoke-BackupDoctor {
     if ($repairTasks.Count -and !$only) {
         $after = Get-AcronisServiceInfo $script:MiniService
         $failed = $ctx.ExitCode -ge 30
+        $rb = Get-PCWatchRollbackStatus $ctx $failed ([bool]$NoRollback)
         $repairResult = [ordered]@{
-            Attempted = $true; Succeeded = !$failed; RolledBack = [bool]($failed -and !$NoRollback)
+            Attempted = $true; Succeeded = !$failed; RolledBack = [bool]$rb.RolledBack; RollbackStatus = [string]$rb.Status
             ServiceRunning = ($after.Status -eq 'Running'); RestartOnCrash = [bool]$after.RestartOnCrash
         }
-        $repairNote = if ($failed) { 'Repair failed; the changes were undone.' } else { 'Repair done: the service runs and restarts after a crash.' }
+        $repairNote = Get-DoctorRepairNote $failed $rb
     } elseif ($repairNote) { $repairResult = [ordered]@{ Attempted = $false; Note = $repairNote } }
     $verdict = Get-DoctorVerdict $diagnosis
     $exit = $ctx.ExitCode

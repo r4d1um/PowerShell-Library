@@ -107,6 +107,19 @@ Describe 'Small helpers' {
             Should -Be @('-KeepDays', 30, '-MinFreeGB', 15, '-MinFreePercent', 3, '-SystemMinFreeGB', 25,
                          '-FullWithinDays', 14, '-NoRepair', '-ExcludeDrives', 'E:,F:', '-NotifyUrl', 'https://notify.example.invalid/t')
     }
+    It 'stores -EnableCleanup in the task only when asked, and -NoRepair wins' {
+        Get-TaskArguments 30 '' $false 10 5 20 7 @() $true | Should -Contain '-EnableCleanup'
+        Get-TaskArguments 30 '' $false 10 5 20 7 @() $false | Should -Not -Contain '-EnableCleanup'
+        Get-TaskArguments 30 '' $true 10 5 20 7 @() $true | Should -Not -Contain '-EnableCleanup'
+        Get-TaskArguments 30 '' $true 10 5 20 7 @() $true | Should -Contain '-NoRepair'
+        Get-TaskArguments 30 '' | Should -Not -Contain '-EnableCleanup'        # an existing call without the new value
+    }
+    It 'the cleanup is enabled only with -EnableCleanup and never with -NoRepair' {
+        Get-CleanupEnabled $false $false | Should -BeFalse
+        Get-CleanupEnabled $true  $false | Should -BeTrue
+        Get-CleanupEnabled $false $true  | Should -BeFalse
+        Get-CleanupEnabled $true  $true  | Should -BeFalse
+    }
     It 'has every state the PCWatch.Core installer needs' {
         { New-PCWatchInstallContext -StateType ([State]) -Name 'DiskSpaceWatch' -ScriptPath $PSCommandPath `
             -DataDir (Join-Path $TestDrive 'install-check') } | Should -Not -Throw
@@ -313,6 +326,28 @@ Describe 'Monitor run (fake PC)' {
         @($ctx.Findings) | Should -Be @('drive D: (Data) is more than 95 % full')
     }
 
+    It 'the default run only reports: a full system drive deletes nothing (exit 0)' {
+        Set-LowPC
+        $ctx  = New-ScriptContext -MinGB 10 -MinPercent 5 -SystemGB 20 -FullDays 7 -Exclude @('D:', 'E:') -Data $script:data
+        $ctx.Json = $true
+        $ctx.Cfg.NoRepair | Should -BeTrue
+        $null = Invoke-PCWatchRun $ctx
+        $ctx.ExitCode      | Should -Be 0
+        $ctx.Repairs.Count | Should -Be 0
+        @($ctx.Findings).Count | Should -BeGreaterThan 0
+        Should -Invoke Remove-OldFiles                 -Times 0 -Exactly
+        Should -Invoke Clear-DeliveryOptimizationCache -Times 0 -Exactly
+    }
+    It 'explicitly enabled, -PreflightOnly and -WhatIf still delete nothing' {
+        Set-LowPC
+        $ctx  = New-Context
+        $null = Invoke-PCWatchRun $ctx -PreflightOnly
+        Should -Invoke Remove-OldFiles -Times 0 -Exactly
+        $ctx2 = New-Context
+        $null = Invoke-PCWatchRun $ctx2 -WhatIf
+        Should -Invoke Remove-OldFiles                 -Times 0 -Exactly
+        Should -Invoke Clear-DeliveryOptimizationCache -Times 0 -Exactly
+    }
     It 'with -NoRepair nothing is deleted and every space user shows (exit 0)' {
         Set-LowPC
         $ctx  = New-Context -NoRepair -Exclude @('D:', 'E:')

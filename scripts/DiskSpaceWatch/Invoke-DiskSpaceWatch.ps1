@@ -9,14 +9,15 @@
     Shared state bitmask -> Preflight checks -> Prepare tasks + checks -> Execute tasks + post-checks
     -> commit, or rollback of every task that ran.
 
-    DiskSpaceWatch repairs only what Disk Cleanup and Storage Sense do by themselves, and only when
-    the system drive is low on space. Everything else is reported as a finding:
+    By default DiskSpaceWatch only diagnoses and reports. With -EnableCleanup it also does what Disk
+    Cleanup and Storage Sense do by themselves, and only when the system drive is low on space.
+    Everything else is reported as a finding:
 
       Preflight  Windows, admin, at least one local fixed drive
       Execute    SpaceFreed      - when the system drive is low: temporary files older than 7 days
                                    (Windows, SYSTEM and every user profile) and the Delivery
                                    Optimization cache are deleted; counted only when space was
-                                   freed (no Undo; skipped with -NoRepair)
+                                   freed (no Undo; only with -EnableCleanup, never with -NoRepair)
                  StatusCollected - read-only: free space of every local fixed drive, the trend of
                                    the last 7 days (kept in <DataDir>\history.json), the known
                                    space users of a low system drive -> findings
@@ -35,8 +36,14 @@
     Print no coloured report; write one compact JSON object to stdout instead.
 .PARAMETER NoRollback
     On a failure keep every change (for debugging).
+.PARAMETER EnableCleanup
+    Allow the permanent cleanup when the system drive is low: temporary files older than 7 days and
+    the Delivery Optimization cache are deleted and can not be restored. Without this switch (the
+    default since 2.0.0) nothing is deleted. -Install stores the switch in the scheduled task; a
+    task registered by an older version keeps deleting until it is installed again.
 .PARAMETER NoRepair
-    Delete nothing. The trend file in -DataDir is still written.
+    Delete nothing, even with -EnableCleanup (-NoRepair wins). The trend file in -DataDir is still
+    written.
 .PARAMETER Install
     Copy this script and PCWatch.Core to -DataDir, register the event log source and the
     scheduled task "DiskSpaceWatch" (runs as SYSTEM at startup and every -IntervalMinutes).
@@ -73,8 +80,10 @@
     PCWatch.Core module.
 .EXAMPLE
     ./Invoke-DiskSpaceWatch.ps1 -PreflightOnly                 # only the Preflight checks
-    ./Invoke-DiskSpaceWatch.ps1 -NoRepair                      # full report, delete nothing
+    ./Invoke-DiskSpaceWatch.ps1                                # full report, delete nothing (default)
+    ./Invoke-DiskSpaceWatch.ps1 -EnableCleanup                 # also clean up when the system drive is low
     ./Invoke-DiskSpaceWatch.ps1 -Install -ExcludeDrives E: -NotifyUrl https://ntfy.sh/my-parents-pc
+    ./Invoke-DiskSpaceWatch.ps1 -Install -EnableCleanup -NotifyUrl https://ntfy.sh/my-parents-pc
     ./Invoke-DiskSpaceWatch.ps1 -Uninstall
     ./Invoke-DiskSpaceWatch.ps1 -Json                          # machine-readable result on stdout
 #>
@@ -85,6 +94,7 @@ param(
     [switch]$PreflightOnly,
     [switch]$Json,
     [switch]$NoRollback,
+    [switch]$EnableCleanup,
     [switch]$NoRepair,
     [switch]$Install,
     [switch]$Uninstall,
@@ -104,7 +114,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $script:Name    = 'DiskSpaceWatch'
-$script:Version = '1.0.0'
+$script:Version = '2.0.0'
 
 # PCWatch.Core: next to the installed copy, or in the repository two folders up.
 $coreManifest = @(
@@ -389,12 +399,16 @@ function Get-SpaceUserFindings ($Drive, [object[]]$Users) {
     @("known space users on drive $($Drive.Name) (more than $([long]($script:MinUserBytes / $script:GB)) GB each): $($big -join ', ')")
 }
 
+# The permanent cleanup runs only when asked for (-EnableCleanup) and never with -NoRepair.
+function Get-CleanupEnabled ([bool]$Enable, [bool]$NoRep) { $Enable -and -not $NoRep }
+
 # Monitor settings that -Install stores in the scheduled task (-File and -DataDir are added by PCWatch.Core).
 function Get-TaskArguments ([int]$Keep, [string]$Url, [bool]$NoRep = $false, [int]$MinGB = 10, [int]$MinPercent = 5,
-                            [int]$SystemGB = 20, [int]$FullDays = 7, [string[]]$Exclude = @()) {
+                            [int]$SystemGB = 20, [int]$FullDays = 7, [string[]]$Exclude = @(), [bool]$Cleanup = $false) {
     $a = @('-KeepDays', $Keep, '-MinFreeGB', $MinGB, '-MinFreePercent', $MinPercent, '-SystemMinFreeGB', $SystemGB,
            '-FullWithinDays', $FullDays)
     if ($NoRep) { $a += '-NoRepair' }
+    elseif ($Cleanup) { $a += '-EnableCleanup' }       # -NoRepair wins, as in a manual run
     $ex = @(ConvertTo-DriveList $Exclude)
     if ($ex.Count -gt 0) { $a += @('-ExcludeDrives', ($ex -join ',')) }
     if ($Url) { $a += @('-NotifyUrl', $Url) }
@@ -514,7 +528,7 @@ function Write-SpaceSummary ($Summary) {
 }
 
 # === CONFIG 2: monitor - checks and tasks ===================================
-function New-ScriptContext ([bool]$Repair = (-not $NoRepair.IsPresent), [int]$MinGB = $MinFreeGB,
+function New-ScriptContext ([bool]$Repair = (Get-CleanupEnabled $EnableCleanup.IsPresent $NoRepair.IsPresent), [int]$MinGB = $MinFreeGB,
                             [int]$MinPercent = $MinFreePercent, [int]$SystemGB = $SystemMinFreeGB,
                             [int]$FullDays = $FullWithinDays, [string[]]$Exclude = $ExcludeDrives,
                             [string]$Data = $DataDir) {
@@ -535,7 +549,8 @@ function New-ScriptContext ([bool]$Repair = (-not $NoRepair.IsPresent), [int]$Mi
     )
 
     $tasks = @(
-        # old temporary files and the Delivery Optimization cache; deleting can not be undone
+        # old temporary files and the Delivery Optimization cache; deleting can not be undone,
+        # so it only runs with -EnableCleanup ($Repair in New-ScriptContext)
         [pscustomobject]@{ State = [State]::SpaceFreed; Phase = 'Execute'
             Requires = [State]::DrivesFound
             Run    = {
@@ -571,12 +586,14 @@ if ($MyInvocation.InvocationName -ne '.') {
             New-PCWatchInstallContext -StateType ([State]) -Name $script:Name -Version $script:Version `
                 -ScriptPath $PSCommandPath -DataDir $DataDir -IntervalMinutes $IntervalMinutes `
                 -ScriptArguments (Get-TaskArguments $KeepDays $NotifyUrl $NoRepair.IsPresent $MinFreeGB $MinFreePercent `
-                                      $SystemMinFreeGB $FullWithinDays $ExcludeDrives) `
+                                      $SystemMinFreeGB $FullWithinDays $ExcludeDrives `
+                                      (Get-CleanupEnabled $EnableCleanup.IsPresent $NoRepair.IsPresent)) `
                 -Description "Watches the free disk space every $IntervalMinutes min (DiskSpaceWatch $script:Version)"
         }
         'Uninstall' { New-PCWatchUninstallContext -StateType ([State]) -Name $script:Name }
         default     { New-ScriptContext }
     }
+    if ($EnableCleanup -and $NoRepair) { Write-Host '  -NoRepair and -EnableCleanup together: nothing is deleted (-NoRepair wins).' -ForegroundColor Yellow }
     Invoke-PCWatchScript -Context $ctx -Name $script:Name -Version $script:Version -Title 'disk space watch' `
         -Mode $mode -DataDir $DataDir -KeepDays $KeepDays -NotifyUrl $NotifyUrl -OkText 'Disk space OK' `
         -PreflightOnly:$PreflightOnly -NoRollback:$NoRollback -Json:$Json -WhatIf:$WhatIfPreference

@@ -179,6 +179,62 @@ Describe 'BackupDoctor' {
         $script:restored | Should -Be 1
         $script:restart | Should -BeFalse
     }
+    Context 'rollback status of a failed repair' {
+        BeforeEach {
+            if (!(Get-Command Start-Service -ErrorAction SilentlyContinue)) { function global:Start-Service { } }
+            if (!(Get-Command Stop-Service -ErrorAction SilentlyContinue)) { function global:Stop-Service { } }
+            Mock Test-PCWatchWindows { $true }
+            Mock Test-PCWatchAdmin { $true }
+            Mock Read-BackupDoctorTargets { @() }
+            Mock Read-AcronisCrashes { @() }
+            Mock Start-Sleep { }
+            $script:running = $false
+            $script:restart = $false
+            $script:restored = 0
+            Mock Get-AcronisServiceInfo { [pscustomobject]@{ Name = $Name; Found = $true; Status = $(if ($script:running) { 'Running' } else { 'Stopped' }); StartType = 'Automatic'; RestartOnCrash = $script:restart } }
+            Mock Get-AcronisFailureBytes { $null }
+            Mock Set-AcronisRestartOnCrash { $script:restart = $true }
+            Mock Restore-AcronisFailureBytes { $script:restored++; $script:restart = $false }
+            Mock Start-Service { throw 'cannot start' }
+            Mock Stop-Service { $script:running = $false }
+            $ac = New-Rows @(@('Backup runs found', 'INFO', 1))
+            $bk = New-Rows @(@('TCP 445 / supplied IPv4', 'PASS', 1))
+            Mock Invoke-DoctorStep { if ($Name -eq 'AcronisLogWatch') { return $ac }; return $bk }
+        }
+        It 'complete: every step undone, RolledBack true' {
+            $r = Invoke-BackupDoctor 'nas.example' 'Backups' '192.0.2.10' 10 1 1 (Join-Path $TestDrive 'rb1') $true $true $false $false $null $true | ConvertFrom-Json
+            $r.Repair.RolledBack | Should -BeTrue
+            $r.Repair.RollbackStatus | Should -Be 'Complete'
+            $r.ExitCode | Should -Be 30
+        }
+        It 'a failing undo: incomplete, RolledBack false, exit 35, the other step is still undone' {
+            Mock Stop-Service { throw 'cannot stop' }
+            $r = Invoke-BackupDoctor 'nas.example' 'Backups' '192.0.2.10' 10 1 1 (Join-Path $TestDrive 'rb2') $true $true $false $false $null $true | ConvertFrom-Json
+            $r.Repair.RolledBack | Should -BeFalse
+            $r.Repair.RollbackStatus | Should -Be 'Incomplete'
+            $r.ExitCode | Should -Be 35
+            $script:restored | Should -Be 1
+        }
+        It '-NoRollback: skipped, nothing undone, RolledBack false' {
+            $r = Invoke-BackupDoctor 'nas.example' 'Backups' '192.0.2.10' 10 1 1 (Join-Path $TestDrive 'rb3') $true $true $false $true $null $true | ConvertFrom-Json
+            $r.Repair.RolledBack | Should -BeFalse
+            $r.Repair.RollbackStatus | Should -Be 'Skipped'
+            $script:restored | Should -Be 0
+        }
+        It 'the text matches the state' {
+            Get-DoctorRepairNote $true ([pscustomobject]@{ Status = 'Complete' }) | Should -Be 'Repair failed; the changes were undone.'
+            Get-DoctorRepairNote $true ([pscustomobject]@{ Status = 'Skipped' }) | Should -BeLike '*-NoRollback*kept*'
+            Get-DoctorRepairNote $true ([pscustomobject]@{ Status = 'Incomplete'; Failed = @('ServiceStarted'); Kept = @() }) | Should -BeLike '*could not be fully undone (ServiceStarted)*'
+            Get-DoctorRepairNote $true ([pscustomobject]@{ Status = 'NotNeeded' }) | Should -BeLike '*before anything was changed*'
+        }
+    }
+    It 'a failing registry restore is an error, not silence' {
+        Mock Get-ItemProperty { [pscustomobject]@{ FailureActions = [byte[]]@(1) } }
+        Mock Remove-ItemProperty { throw 'access denied' }
+        { Restore-AcronisFailureBytes 'svc' $null } | Should -Throw '*access denied*'
+        Mock Get-ItemProperty { $null }
+        { Restore-AcronisFailureBytes 'svc' $null } | Should -Not -Throw       # nothing there: nothing to remove
+    }
     It 'changes nothing without -Repair' {
         Mock Test-PCWatchWindows { $true }
         Mock Read-BackupDoctorTargets { @() }

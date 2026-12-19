@@ -2,7 +2,7 @@
 # Copyright (c) 2026 r4d1um
 @{
     RootModule           = 'PCWatch.Core.psm1'
-    ModuleVersion        = '2.0.0'
+    ModuleVersion        = '2.1.0'
     GUID                 = '0f7e9485-8a9f-4abd-adca-3f26a8db254b'
     Author               = 'r4d1um'
     Copyright            = '(c) 2026 r4d1um. MIT License.'
@@ -13,7 +13,7 @@
         'New-PCWatchContext', 'Invoke-PCWatchPreflight', 'Invoke-PCWatchPrepare', 'Invoke-PCWatchExecute',
         'Invoke-PCWatchRun', 'Invoke-PCWatchScript', 'Assert-PCWatchStateType', 'Get-PCWatchBaseChecks',
         'New-PCWatchRunRecord', 'Test-PCWatchShouldNotify', 'Format-PCWatchMessage', 'Complete-PCWatchRun',
-        'Invoke-PCWatchHousekeeping',
+        'Invoke-PCWatchHousekeeping', 'Get-PCWatchRollbackStatus',
         'Test-PCWatchWindows', 'Test-PCWatchAdmin', 'Write-PCWatchEvent', 'Send-PCWatchNotification',
         'New-PCWatchInstallContext', 'New-PCWatchUninstallContext', 'ConvertTo-PCWatchArgumentString'
     )

@@ -6,6 +6,12 @@ a script's version is `$script:Version` at the top of the script, the module's v
 
 ## PowerShell-Library
 
+### 3.0.0 - 2026-12-19
+
+- Breaking default: DiskSpaceWatch 2.0.0 only reports; the permanent cleanup needs the new switch `-EnableCleanup`.
+- Security fixes from a code review: the SYSTEM installer of PCWatch.Core 2.1.0 now checks the whole code path (owner, permissions, links, parent folders, file contents) and aborts before the task is registered; SpoolerWatch restores the service state after a partial failure; BackupDoctor and SleepWatch report the real rollback status; BrowserWatch keeps the baseline of unreadable profiles; NetDoctor shows its diagnosis with `-NoLog`.
+- CI: Windows PowerShell 7 joins Windows PowerShell 5.1 (static checks and Pester each, in parallel).
+
 ### 2.9.0 - 2026-12-19
 
 - DeepScan 1.5.0: six more checks (clock, proxy and hosts file, Defender scan age, hardware errors, printing and backup, disk temperature).
@@ -141,7 +147,29 @@ a script's version is `$script:Version` at the top of the script, the module's v
 
 - First release: eleven scan modules with PROBLEM and HINT findings, a "Not checked" list for modules that could not run, -Quick, -NoNetwork, -Days, log file and Explorer.
 
+## DiskSpaceWatch
+
+### 2.0.0 - 2026-12-19
+
+- Breaking default: DiskSpaceWatch only diagnoses and reports. The permanent cleanup (temporary files older than 7 days, Delivery Optimization cache) runs only with the new switch `-EnableCleanup`; `-Install` stores it in the task. `-NoRepair` still deletes nothing and wins over `-EnableCleanup`. A task registered by an older version keeps deleting until `-Install` is run again.
+
+## SpoolerWatch
+
+### 1.1.1 - 2026-12-19
+
+- Fix: when the first file move failed, the rollback returned before restoring the service. The service state before the repair is now recorded and put back whatever happened to the files; every restore step is tried and a failure is reported as an incomplete rollback (exit 35).
+
+## BrowserWatch
+
+### 1.0.1 - 2026-12-19
+
+- Fix: `-AcceptCurrent` no longer drops the baseline of a profile that could not be read at that moment. Its old entries are kept, so a later change in it is still reported. A profile that is clearly gone is not carried over.
+
 ## NetDoctor
+
+### 1.1.1 - 2026-12-19
+
+- Fix: with `-NoLog` (without `-Json`) the diagnosis is shown on the console again; only the file and the Explorer call are skipped. `-Json -NoLog` still gives one JSON object with `Log` null.
 
 ### 1.1.0 - 2026-12-19
 
@@ -153,6 +181,10 @@ a script's version is `$script:Version` at the top of the script, the module's v
 
 ## SleepWatch
 
+### 1.2.0 - 2026-12-19
+
+- The repair result is taken from the real rollback: `RolledBack` is true only when every step was undone; new JSON field `RollbackStatus` (`NotNeeded`, `Complete`, `Incomplete`, `Skipped`). With `-NoRollback` or a failed undo the text no longer says the settings were set back. The sleep timeout is not changed when its old value cannot be read; a failing adapter undo is no longer hidden.
+
 ### 1.1.0 - 2026-12-19
 
 - Connected standby is confirmed as the cause (PROBLEM) when at least half of the failed backups started in or right after standby, no successful one did, and the failure share is 30 points above the share of time in standby. Before, it was only a hint.
@@ -162,6 +194,10 @@ a script's version is `$script:Version` at the top of the script, the module's v
 - First release: compares Windows power events with the Acronis backup runs (asleep, after wake, cut off by sleep, standby, awake), reads the sleep settings, explains the result and offers a separate -Repair (Start-SleepWatch-Repair.cmd) with plan, question and undo.
 
 ## BackupDoctor
+
+### 1.4.0 - 2026-12-19
+
+- The repair result is taken from the real rollback: `RolledBack` is true only when every step was undone; new JSON field `RollbackStatus` (`NotNeeded`, `Complete`, `Incomplete`, `Skipped`). Undo steps no longer hide errors (service stop, registry value).
 
 ### 1.3.0 - 2026-12-19
 
@@ -228,6 +264,12 @@ a script's version is `$script:Version` at the top of the script, the module's v
 - Add on-demand SMB probes, redacted Acronis run summaries and Windows event correlation.
 
 ## PCWatch.Core
+
+### 2.1.0 - 2026-12-19
+
+- Installer: the SYSTEM task is only registered after the whole code path was checked. `Set-PCWatchLockdown` now fails on every icacls error (an empty folder is fine, a failed reset of existing content is not) and does not follow links. New checks: owner, permissions and links of every item below the data folder, parent folders that others could rename, and the installed script and module files against their source (SHA-256). A custom data folder below a folder that normal users control is refused. Old files and the old task stay as they were when the install stops.
+- New function `Get-PCWatchRollbackStatus` (what the rollback really did).
+- Tests on real NTFS ACLs (Windows, elevated).
 
 ### 2.0.0 - 2026-12-19
 

@@ -191,6 +191,76 @@ Describe 'Monitor run (fake spooler)' {
         Join-Path $script:spool '00012.SPL' | Should -Exist
     }
 
+    Context 'rollback when a file step fails' {
+        BeforeEach {
+            $script:moves   = 0
+            $script:failOn  = @()
+            $script:failBack = ''
+            $script:startsFail = 0
+            Mock Move-Item {
+                param($LiteralPath, $Destination)
+                $script:moves++
+                if ($script:failOn -contains $script:moves) { throw 'disk error' }
+                if ($script:failBack -and $LiteralPath -like '*quarantine*' -and (Split-Path -Leaf $LiteralPath) -eq $script:failBack) { throw 'disk error (restore)' }
+                [System.IO.File]::Move($LiteralPath, $Destination)     # the real move, without re-entering the mock
+            }
+            Mock Start-Spooler {
+                if ($script:startsFail -gt 0) { $script:startsFail--; throw 'start failed' }
+                $script:sys.State = 'Running'; $script:sys.Starts++
+            }
+            Mock Get-RawPrintJobs {
+                @(Get-ChildItem -LiteralPath $script:spool -File -Filter '*.SPL' | ForEach-Object { New-SampleJob ([int]($_.BaseName)) 120 'Error' })
+            }
+            $null = New-SpoolFile $script:spool '00012.SPL' 120
+            $null = New-SpoolFile $script:spool '00013.SPL' 120
+        }
+
+        It 'the first move fails: the spooler is running again, nothing is lost (exit 30)' {
+            $script:failOn = @(1)
+            $ctx  = New-ScriptContext -Data $script:data -MaxAge 60 -Grace 5
+            $ctx.Json = $true
+            $null = Invoke-PCWatchRun $ctx
+            $ctx.ExitCode | Should -Be 30
+            $ctx.Rollback['StuckJobsCleared'] | Should -Be 'UNDONE'
+            $script:sys.State | Should -Be 'Running'
+            Join-Path $script:spool '00012.SPL' | Should -Exist
+            Join-Path $script:spool '00013.SPL' | Should -Exist
+        }
+        It 'a later move fails: the files already moved come back (exit 30)' {
+            $script:failOn = @(2)
+            $ctx  = New-ScriptContext -Data $script:data -MaxAge 60 -Grace 5
+            $ctx.Json = $true
+            $null = Invoke-PCWatchRun $ctx
+            $ctx.ExitCode | Should -Be 30
+            $ctx.Rollback['StuckJobsCleared'] | Should -Be 'UNDONE'
+            $script:sys.State | Should -Be 'Running'
+            Join-Path $script:spool '00012.SPL' | Should -Exist
+            Join-Path $script:spool '00013.SPL' | Should -Exist
+        }
+        It 'a service that was stopped before stays stopped after the rollback (exit 30)' {
+            $script:sys.State = 'Stopped'
+            $script:failOn = @(2)
+            $ctx  = New-ScriptContext -Data $script:data -MaxAge 60 -Grace 5
+            $ctx.Json = $true
+            $null = Invoke-PCWatchRun $ctx
+            $ctx.ExitCode | Should -Be 30
+            $ctx.Rollback['StuckJobsCleared'] | Should -Be 'UNDONE'
+            $script:sys.State | Should -Be 'Stopped'
+            Join-Path $script:spool '00012.SPL' | Should -Exist
+        }
+        It 'a failed restore is reported as incomplete (exit 35) but the service is still brought back' {
+            $script:startsFail = 1        # Start-Spooler after the moves fails -> rollback
+            $script:failBack   = '00012.SPL'   # this file cannot be moved back
+            $ctx  = New-ScriptContext -Data $script:data -MaxAge 60 -Grace 5
+            $ctx.Json = $true
+            $null = Invoke-PCWatchRun $ctx
+            $ctx.ExitCode | Should -Be 35
+            $ctx.Rollback['StuckJobsCleared'] | Should -BeLike 'FAILED*restore*'
+            $script:sys.State | Should -Be 'Running'
+            Join-Path $script:spool '00013.SPL' | Should -Exist
+        }
+    }
+
     It 'not on Windows: stops in Preflight (exit 10) and touches nothing' {
         Mock -ModuleName PCWatch.Core Test-PCWatchWindows { $false }
         $ctx  = New-ScriptContext -Data $script:data

@@ -241,6 +241,26 @@ function Invoke-Rollback ($Ctx) {
     $complete
 }
 
+# What the rollback of a finished run really did, for scripts that report it (text and JSON).
+#   NotNeeded  nothing failed, or the failing step had changed nothing yet
+#   Skipped    a step failed but -NoRollback kept the changes
+#   Complete   every step that ran was undone (the only state that counts as "rolled back")
+#   Incomplete an Undo failed or a step has no Undo: Failed / Kept name them
+function Get-PCWatchRollbackStatus ($Ctx, [bool]$Failed, [bool]$NoRollback = $false) {
+    $undone = @(); $broken = @(); $kept = @()
+    foreach ($e in @($Ctx.Rollback.GetEnumerator())) {
+        if ($e.Value -eq 'UNDONE') { $undone += [string]$e.Key }
+        elseif ([string]$e.Value -like 'FAILED*') { $broken += [string]$e.Key }
+        else { $kept += [string]$e.Key }
+    }
+    $status = if (-not $Failed) { 'NotNeeded' }
+              elseif ($NoRollback) { 'Skipped' }
+              elseif ($broken.Count -or $kept.Count) { 'Incomplete' }
+              elseif ($undone.Count) { 'Complete' }
+              else { 'NotNeeded' }
+    [pscustomobject]@{ Status = $status; RolledBack = ($status -eq 'Complete'); Undone = $undone; Failed = $broken; Kept = $kept }
+}
+
 function Invoke-Commit ($Ctx) {
     foreach ($t in $Ctx.Done) {
         $commit = Get-Field $t 'Commit'
@@ -393,34 +413,120 @@ function Invoke-PCWatchTaskTestRun ([string]$Name, [int]$TimeoutSeconds = 150) {
 # change anything there. Under %ProgramData% normal users may create folders and then own them,
 # so owner and permissions are reset (well-known SIDs, works on every Windows language).
 # -NoRecurse: only the folder itself (used for the shared PCWatch root above the script folders).
+# Every icacls call must end with exit code 0; links are never followed (/L). An empty folder has
+# nothing to reset and is not an error, a failed reset of existing children is. The result is
+# checked again by Test-PCWatchCodeTree, because icacls /C can skip items.
+function Invoke-PCWatchIcacls ([string[]]$IcaclsArgs) {
+    $out = & icacls.exe @IcaclsArgs 2>&1 | Out-String
+    [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = $out.Trim() }
+}
+
 function Set-PCWatchLockdown ([string]$Path, [switch]$NoRecurse) {
     New-Item -ItemType Directory -Path $Path -Force | Out-Null
-    $owner = @($Path, '/setowner', '*S-1-5-32-544', '/C', '/Q')
-    if (-not $NoRecurse) { $owner += '/T' }
     $calls = [System.Collections.Generic.List[object]]::new()
-    $calls.Add($owner)
-    $calls.Add(@($Path, '/inheritance:r', '/grant:r', '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F',
-                 '*S-1-5-32-545:(OI)(CI)RX', '/Q'))
-    if (-not $NoRecurse) { $calls.Add(@((Join-Path $Path '*'), '/reset', '/T', '/C', '/Q')) }
-    foreach ($a in $calls) {
-        $out = & icacls.exe @a 2>&1
-        if ($LASTEXITCODE -ne 0 -and $a[1] -ne '/reset') { throw "icacls $($a[1]) failed: $out" }
+    $owner = @($Path, '/setowner', '*S-1-5-32-544', '/C', '/Q', '/L')
+    if (-not $NoRecurse) { $owner += '/T' }
+    $calls.Add(@{ What = 'setowner'; Args = $owner })
+    $calls.Add(@{ What = 'grant'; Args = @($Path, '/inheritance:r', '/grant:r', '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F',
+                                           '*S-1-5-32-545:(OI)(CI)RX', '/Q') })
+    $hasChildren = (-not $NoRecurse) -and (@(Get-ChildItem -LiteralPath $Path -Force -ErrorAction Stop).Count -gt 0)
+    if ($hasChildren) { $calls.Add(@{ What = 'reset'; Args = @((Join-Path $Path '*'), '/reset', '/T', '/C', '/Q', '/L') }) }
+    foreach ($c in $calls) {
+        $r = Invoke-PCWatchIcacls $c.Args
+        if ($r.ExitCode -ne 0) { throw "icacls $($c.What) failed for $Path (exit $($r.ExitCode)): $($r.Output)" }
     }
 }
 
+$script:TrustedWriters = @('S-1-5-18', 'S-1-5-32-544')
+
+function Test-PCWatchTrustedOwner ([string]$Sid) {
+    $Sid -in $script:TrustedWriters -or $Sid -like 'S-1-5-80-*'      # S-1-5-80-*: TrustedInstaller
+}
+
+# What is wrong with the permissions of one item (null = fine). $Bits: rights that let someone change
+# the item or, for a folder above the code, replace it. -RequireProtected: no inherited rules (roots).
+function Get-PCWatchAclProblem ([string]$Path, [string]$Bits, [switch]$RequireProtected) {
+    try {
+        $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+        if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { return "$Path is a link (reparse point)" }
+        $acl   = Get-Acl -LiteralPath $Path -ErrorAction Stop
+        $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+        if (-not (Test-PCWatchTrustedOwner $owner)) { return "$Path is owned by $owner" }
+        if ($RequireProtected -and -not $acl.AreAccessRulesProtected) { return "$Path inherits permissions from its parent" }
+        $mask  = [long][System.Security.AccessControl.FileSystemRights]$Bits
+        $bad = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | Where-Object {
+            $_.AccessControlType -eq 'Allow' -and $_.IdentityReference.Value -notin $script:TrustedWriters -and
+            $_.IdentityReference.Value -notlike 'S-1-5-80-*' -and ([long]$_.FileSystemRights -band $mask) -ne 0 })
+        if ($bad.Count) { return "$Path can be changed by $($bad[0].IdentityReference.Value)" }
+        return $null
+    } catch { return "$Path cannot be checked: $($_.Exception.Message)" }
+}
+
+$script:WriteBits   = 'WriteData, AppendData, WriteExtendedAttributes, WriteAttributes, Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership'
+$script:ReplaceBits = 'Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership'
+
 function Test-PCWatchLockdown ([string]$Path) {
     if (-not (Test-Path -LiteralPath $Path -PathType Container)) { return $false }
-    $acl   = Get-Acl -LiteralPath $Path
-    $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
-    $writeBits = [System.Security.AccessControl.FileSystemRights]('WriteData, AppendData, WriteExtendedAttributes, ' +
-                 'WriteAttributes, Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership')
-    $rules = $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
-    $usersCanWrite = @($rules | Where-Object {
-        $_.AccessControlType -eq 'Allow' -and
-        $_.IdentityReference.Value -notin 'S-1-5-18', 'S-1-5-32-544' -and
-        ([long]$_.FileSystemRights -band [long]$writeBits) -ne 0
-    }).Count -gt 0
-    $owner -eq 'S-1-5-32-544' -and $acl.AreAccessRulesProtected -and -not $usersCanWrite
+    $null -eq (Get-PCWatchAclProblem $Path $script:WriteBits -RequireProtected)
+}
+
+# Walks a folder tree without following links; every item must be trusted-owned, writable only by
+# SYSTEM and Administrators and not a link. Returns the problems found (empty = fine).
+function Test-PCWatchCodeTree ([string]$Root) {
+    $problems = [System.Collections.Generic.List[string]]::new()
+    $todo = [System.Collections.Generic.Stack[string]]::new()
+    $todo.Push($Root)
+    while ($todo.Count -gt 0 -and $problems.Count -lt 10) {
+        $dir = $todo.Pop()
+        try { $items = @(Get-ChildItem -LiteralPath $dir -Force -ErrorAction Stop) }
+        catch { $problems.Add("$dir cannot be listed: $($_.Exception.Message)"); continue }
+        foreach ($it in $items) {
+            $pr = Get-PCWatchAclProblem $it.FullName $script:WriteBits
+            if ($pr) { $problems.Add($pr); continue }
+            if ($it.PSIsContainer) { $todo.Push($it.FullName) }
+        }
+    }
+    , $problems.ToArray()
+}
+
+# The whole code path of the SYSTEM task: the locked folders, everything below DataDir and every
+# folder above it (someone who can rename a parent can swap the code, also with a custom DataDir).
+function Assert-PCWatchCodePath ([string]$DataDir, [string]$Root, [switch]$SkipTree) {
+    $problems = [System.Collections.Generic.List[string]]::new()
+    foreach ($r in @($Root, $DataDir) | Where-Object { $_ }) {
+        if (-not (Test-Path -LiteralPath $r -PathType Container)) { $problems.Add("$r does not exist"); continue }
+        $pr = Get-PCWatchAclProblem $r $script:WriteBits -RequireProtected
+        if ($pr) { $problems.Add($pr) }
+    }
+    $top = if ($Root) { $Root } else { $DataDir }
+    $up  = Split-Path -Parent $top
+    while ($up) {
+        $pr = Get-PCWatchAclProblem $up $script:ReplaceBits
+        if ($pr) { $problems.Add($pr) }
+        $next = Split-Path -Parent $up
+        if (-not $next -or $next -eq $up) { break }
+        $up = $next
+    }
+    if (-not $SkipTree -and $problems.Count -eq 0) { foreach ($t in (Test-PCWatchCodeTree $DataDir)) { $problems.Add($t) } }
+    if ($problems.Count) { throw ('code path is not safe for a SYSTEM task: ' + (($problems | Select-Object -First 5) -join '; ')) }
+    $true
+}
+
+# The installed script and module files must be byte-identical with the source.
+function Test-PCWatchInstalledCode {
+    $i = $script:Install
+    $pairs = @()
+    if (-not (Test-SamePath $i.ScriptPath $i.InstallPath)) { $pairs += , @($i.ScriptPath, $i.InstallPath) }
+    if (-not (Test-SamePath $i.ModuleSource $i.ModuleTarget)) {
+        foreach ($f in 'PCWatch.Core.psd1', 'PCWatch.Core.psm1') { $pairs += , @((Join-Path $i.ModuleSource $f), (Join-Path $i.ModuleTarget $f)) }
+    }
+    foreach ($pr in $pairs) {
+        if (-not (Test-Path -LiteralPath $pr[1] -PathType Leaf)) { throw "$($pr[1]) was not installed" }
+        if ((Get-FileHash -LiteralPath $pr[0] -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $pr[1] -Algorithm SHA256).Hash) {
+            throw "$($pr[1]) differs from its source"
+        }
+    }
+    $true
 }
 
 # =============================================================================
@@ -714,16 +820,17 @@ function New-PCWatchInstallContext {
             Run    = {
                 if ($script:Install.Root) { Set-PCWatchLockdown $script:Install.Root -NoRecurse }
                 Set-PCWatchLockdown $script:Install.DataDir }
-            Verify = {
-                (Test-PCWatchLockdown $script:Install.DataDir) -and
-                (-not $script:Install.Root -or (Test-PCWatchLockdown $script:Install.Root)) } }
+            # throws with the reason; a folder that cannot be secured stops the install before any
+            # file is copied and before the task is touched
+            Verify = { Assert-PCWatchCodePath $script:Install.DataDir $script:Install.Root } }
 
         [pscustomobject]@{ State = $st.ScriptInstalled; Phase = 'Prepare'
             Requires = $st.DataDirLocked
             Run    = { Install-PCWatchFiles }
+            # same bytes as the source, and still nothing below DataDir that others could change
             Verify = {
-                (Test-Path -LiteralPath $script:Install.InstallPath -PathType Leaf) -and
-                (Test-Path -LiteralPath (Join-Path $script:Install.ModuleTarget 'PCWatch.Core.psd1') -PathType Leaf) }
+                (Test-PCWatchInstalledCode) -and
+                (Assert-PCWatchCodePath $script:Install.DataDir $script:Install.Root) }
             Undo   = { Undo-PCWatchFiles }
             Commit = {
                 Remove-Item -LiteralPath "$($script:Install.InstallPath).bak" -Force -ErrorAction SilentlyContinue
@@ -845,7 +952,7 @@ Export-ModuleMember -Function @(
     'Invoke-PCWatchRun', 'Invoke-PCWatchScript', 'Assert-PCWatchStateType', 'Get-PCWatchBaseChecks'
     # run record
     'New-PCWatchRunRecord', 'Test-PCWatchShouldNotify', 'Format-PCWatchMessage', 'Complete-PCWatchRun',
-    'Invoke-PCWatchHousekeeping'
+    'Invoke-PCWatchHousekeeping', 'Get-PCWatchRollbackStatus'
     # system access
     'Test-PCWatchWindows', 'Test-PCWatchAdmin', 'Write-PCWatchEvent', 'Send-PCWatchNotification'
     # installer

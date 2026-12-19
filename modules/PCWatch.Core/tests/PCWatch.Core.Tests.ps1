@@ -390,7 +390,7 @@ Describe 'Installer (mocked scheduled task, event log and ACLs)' {
         New-Item -ItemType Directory -Path $script:src | Out-Null
         Set-Content -LiteralPath $script:self -Value 'new script'
 
-        $global:PCWatchFake = @{ Task = $null; EventSrc = $false; Locked = @(); Registered = 0; RegisterFails = $false; Args = '' }
+        $global:PCWatchFake = @{ Task = $null; EventSrc = $false; Locked = @(); Registered = 0; RegisterFails = $false; Args = ''; Asserts = 0; AssertFailAt = 0 }
         Mock -ModuleName PCWatch.Core Test-PCWatchWindows        { $true }
         Mock -ModuleName PCWatch.Core Test-PCWatchAdmin          { $true }
         Mock -ModuleName PCWatch.Core Test-PCWatchScheduledTasks { $true }
@@ -399,6 +399,11 @@ Describe 'Installer (mocked scheduled task, event log and ACLs)' {
             $global:PCWatchFake.Locked += "$Path|$([bool]$NoRecurse)"
         }
         Mock -ModuleName PCWatch.Core Test-PCWatchLockdown       { Test-Path -LiteralPath $Path }
+        # the real check needs NTFS owners and ACLs; AssertFailAt = n makes the n-th call refuse
+        Mock -ModuleName PCWatch.Core Assert-PCWatchCodePath {
+            $global:PCWatchFake.Asserts++
+            if ($global:PCWatchFake.AssertFailAt -eq $global:PCWatchFake.Asserts) { throw 'code path is not safe for a SYSTEM task: test' }
+            $true }
         Mock -ModuleName PCWatch.Core Test-PCWatchEventSource    { $global:PCWatchFake.EventSrc }
         Mock -ModuleName PCWatch.Core New-PCWatchEventSource     { $global:PCWatchFake.EventSrc = $true }
         Mock -ModuleName PCWatch.Core Remove-PCWatchEventSource  { $global:PCWatchFake.EventSrc = $false }
@@ -452,6 +457,53 @@ Describe 'Installer (mocked scheduled task, event log and ACLs)' {
         Get-Content -LiteralPath (Join-Path $script:mod 'PCWatch.Core.psd1') | Should -Not -Be 'old module'
         "$($script:mod).bak" | Should -Not -Exist
         (Join-Path $script:data 'Invoke-FakeWatch.ps1.bak') | Should -Not -Exist
+    }
+
+    It 'an unsafe code path stops the install before any file or the task is touched (exit 20)' {
+        New-Item -ItemType Directory -Path $script:mod -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $script:data 'Invoke-FakeWatch.ps1') -Value 'old script'
+        Set-Content -LiteralPath (Join-Path $script:mod 'PCWatch.Core.psd1') -Value 'old module'
+        $global:PCWatchFake.Task         = '<old task>'
+        $global:PCWatchFake.AssertFailAt = 1
+        $ctx  = New-Install
+        $null = Invoke-PCWatchRun $ctx
+        $ctx.ExitCode | Should -Be 20
+        $ctx.Errors['DataDirLocked'] | Should -BeLike '*not safe*'
+        $global:PCWatchFake.Registered | Should -Be 0
+        $global:PCWatchFake.Task       | Should -Be '<old task>'
+        Get-Content -LiteralPath (Join-Path $script:data 'Invoke-FakeWatch.ps1') | Should -Be 'old script'
+        Get-Content -LiteralPath (Join-Path $script:mod 'PCWatch.Core.psd1') | Should -Be 'old module'
+    }
+
+    It 'a code path that is unsafe after the copy restores the old files and leaves the task alone (exit 20)' {
+        New-Item -ItemType Directory -Path $script:mod -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $script:data 'Invoke-FakeWatch.ps1') -Value 'old script'
+        Set-Content -LiteralPath (Join-Path $script:mod 'PCWatch.Core.psd1') -Value 'old module'
+        $global:PCWatchFake.Task         = '<old task>'
+        $global:PCWatchFake.AssertFailAt = 2
+        $ctx  = New-Install
+        $null = Invoke-PCWatchRun $ctx
+        $ctx.ExitCode | Should -Be 20
+        $ctx.Rollback['ScriptInstalled'] | Should -Be 'UNDONE'
+        $global:PCWatchFake.Registered | Should -Be 0
+        $global:PCWatchFake.Task       | Should -Be '<old task>'
+        Get-Content -LiteralPath (Join-Path $script:data 'Invoke-FakeWatch.ps1') | Should -Be 'old script'
+        Get-Content -LiteralPath (Join-Path $script:mod 'PCWatch.Core.psd1') | Should -Be 'old module'
+        "$($script:mod).bak" | Should -Not -Exist
+    }
+
+    It 'installed files that differ from their source are refused (exit 20)' {
+        Mock -ModuleName PCWatch.Core Install-PCWatchFiles {
+            $i = (& (Get-Module PCWatch.Core) { $script:Install })
+            New-Item -ItemType Directory -Path $i.ModuleTarget -Force | Out-Null
+            Set-Content -LiteralPath $i.InstallPath -Value 'tampered'
+            foreach ($f in 'PCWatch.Core.psd1', 'PCWatch.Core.psm1') { Copy-Item -LiteralPath (Join-Path $i.ModuleSource $f) -Destination (Join-Path $i.ModuleTarget $f) }
+        }
+        $ctx  = New-Install
+        $null = Invoke-PCWatchRun $ctx
+        $ctx.ExitCode | Should -Be 20
+        $ctx.Errors['ScriptInstalled'] | Should -BeLike '*differs from its source*'
+        $global:PCWatchFake.Registered | Should -Be 0
     }
 
     It 'a failed registration restores the old script, module and task (exit 30)' {
@@ -512,5 +564,130 @@ Describe 'Installer (mocked scheduled task, event log and ACLs)' {
         $ctx.Json = $true
         $null = Invoke-PCWatchRun $ctx
         $ctx.ExitCode | Should -Be 0
+    }
+}
+
+
+# ---------------------------------------------------------------------------
+# Lockdown: mocked icacls (all platforms)
+# ---------------------------------------------------------------------------
+Describe 'Set-PCWatchLockdown (mocked icacls)' {
+    BeforeEach {
+        $script:dir = Join-Path $TestDrive ('l-' + [guid]::NewGuid().ToString('N'))
+        $global:IcaclsCalls = [System.Collections.Generic.List[string]]::new()
+        $global:IcaclsFailOn = ''
+    }
+    AfterAll { Remove-Variable -Name IcaclsCalls, IcaclsFailOn -Scope Global -ErrorAction SilentlyContinue }
+
+    It 'an empty folder needs no reset and is not an error' {
+        InModuleScope PCWatch.Core -Parameters @{ D = $script:dir } {
+            param($D)
+            Mock Invoke-PCWatchIcacls { $global:IcaclsCalls.Add(($IcaclsArgs -join ' ')); [pscustomobject]@{ ExitCode = 0; Output = '' } }
+            { Set-PCWatchLockdown $D } | Should -Not -Throw
+        }
+        @($global:IcaclsCalls | Where-Object { $_ -like '*/reset*' }).Count | Should -Be 0
+        @($global:IcaclsCalls | Where-Object { $_ -like '*/setowner*/L*/T*' }).Count | Should -Be 1
+    }
+    It 'a folder with content is reset without following links' {
+        New-Item -ItemType Directory -Path $script:dir | Out-Null
+        Set-Content -LiteralPath (Join-Path $script:dir 'a.txt') -Value 'x'
+        InModuleScope PCWatch.Core -Parameters @{ D = $script:dir } {
+            param($D)
+            Mock Invoke-PCWatchIcacls { $global:IcaclsCalls.Add(($IcaclsArgs -join ' ')); [pscustomobject]@{ ExitCode = 0; Output = '' } }
+            { Set-PCWatchLockdown $D } | Should -Not -Throw
+        }
+        @($global:IcaclsCalls | Where-Object { $_ -like '*/reset /T /C /Q /L' }).Count | Should -Be 1
+    }
+    It 'a failed reset of existing content is an error' {
+        New-Item -ItemType Directory -Path $script:dir | Out-Null
+        Set-Content -LiteralPath (Join-Path $script:dir 'a.txt') -Value 'x'
+        InModuleScope PCWatch.Core -Parameters @{ D = $script:dir } {
+            param($D)
+            Mock Invoke-PCWatchIcacls {
+                if ($IcaclsArgs -contains '/reset') { [pscustomobject]@{ ExitCode = 5; Output = 'Access is denied' } }
+                else { [pscustomobject]@{ ExitCode = 0; Output = '' } } }
+            { Set-PCWatchLockdown $D } | Should -Throw '*icacls reset failed*Access is denied*'
+        }
+    }
+    It 'a failed owner change and a failed grant are errors' {
+        InModuleScope PCWatch.Core -Parameters @{ D = $script:dir } {
+            param($D)
+            Mock Invoke-PCWatchIcacls { [pscustomobject]@{ ExitCode = 1; Output = 'nope' } }
+            { Set-PCWatchLockdown $D } | Should -Throw '*icacls setowner failed*'
+            Mock Invoke-PCWatchIcacls {
+                if ($IcaclsArgs -contains '/grant:r') { [pscustomobject]@{ ExitCode = 1; Output = 'nope' } } else { [pscustomobject]@{ ExitCode = 0; Output = '' } } }
+            { Set-PCWatchLockdown $D } | Should -Throw '*icacls grant failed*'
+        }
+    }
+    It '-NoRecurse touches only the folder itself' {
+        New-Item -ItemType Directory -Path $script:dir | Out-Null
+        Set-Content -LiteralPath (Join-Path $script:dir 'a.txt') -Value 'x'
+        InModuleScope PCWatch.Core -Parameters @{ D = $script:dir } {
+            param($D)
+            Mock Invoke-PCWatchIcacls { $global:IcaclsCalls.Add(($IcaclsArgs -join ' ')); [pscustomobject]@{ ExitCode = 0; Output = '' } }
+            Set-PCWatchLockdown $D -NoRecurse
+        }
+        @($global:IcaclsCalls | Where-Object { $_ -like '*/reset*' -or $_ -like '* /T*' }).Count | Should -Be 0
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Lockdown on real NTFS ACLs (Windows, elevated; the CI runner is both)
+# ---------------------------------------------------------------------------
+BeforeDiscovery {
+    $script:RealAcl = $false
+    if ($env:OS -eq 'Windows_NT') {
+        $script:RealAcl = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    }
+}
+
+Describe 'Lockdown with real NTFS ACLs' -Skip:(-not $script:RealAcl) {
+    BeforeEach {
+        $script:dir = Join-Path $TestDrive ('real-' + [guid]::NewGuid().ToString('N'))
+    }
+    AfterEach {
+        if (Test-Path -LiteralPath $script:dir) { cmd.exe /c "rmdir `"$($script:dir)\junction`" 2>nul" | Out-Null }
+    }
+
+    It 'new install: a fresh folder gets Administrators as owner, protected rules and a clean tree' {
+        InModuleScope PCWatch.Core -Parameters @{ D = $script:dir } {
+            param($D)
+            Set-PCWatchLockdown $D
+            Test-PCWatchLockdown $D | Should -BeTrue
+            @(Test-PCWatchCodeTree $D).Count | Should -Be 0
+        }
+    }
+    It 'upgrade: old content that users could change is taken back' {
+        New-Item -ItemType Directory -Path (Join-Path $script:dir 'modules') -Force | Out-Null
+        $f = Join-Path $script:dir 'modules\old.ps1'
+        Set-Content -LiteralPath $f -Value 'old'
+        & icacls.exe $f /grant '*S-1-5-32-545:(F)' | Out-Null
+        InModuleScope PCWatch.Core -Parameters @{ D = $script:dir } {
+            param($D)
+            @(Test-PCWatchCodeTree $D).Count | Should -BeGreaterThan 0       # the sanity check sees the open permission
+            Set-PCWatchLockdown $D
+            @(Test-PCWatchCodeTree $D).Count | Should -Be 0
+            Test-PCWatchLockdown $D | Should -BeTrue
+        }
+    }
+    It 'a link inside the tree is reported and never followed' {
+        $target = Join-Path $TestDrive ('target-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $target -Force | Out-Null
+        & icacls.exe $target /grant '*S-1-5-32-545:(OI)(CI)F' | Out-Null
+        New-Item -ItemType Directory -Path $script:dir -Force | Out-Null
+        cmd.exe /c "mklink /J `"$($script:dir)\junction`" `"$target`"" | Out-Null
+        InModuleScope PCWatch.Core -Parameters @{ D = $script:dir; T = $target } {
+            param($D, $T)
+            try { Set-PCWatchLockdown $D } catch { Write-Verbose $_.Exception.Message }
+            ((Test-PCWatchCodeTree $D) -join ' ') | Should -BeLike '*reparse point*'
+            (Get-Acl -LiteralPath $T).Access.IdentityReference.Value | Should -Contain "$(([Security.Principal.SecurityIdentifier]'S-1-5-32-545').Translate([Security.Principal.NTAccount]).Value)"
+        }
+    }
+    It 'a folder below one that normal users control is refused' {
+        InModuleScope PCWatch.Core -Parameters @{ D = $script:dir } {
+            param($D)
+            Set-PCWatchLockdown $D
+            { Assert-PCWatchCodePath $D $null } | Should -Throw '*not safe for a SYSTEM task*'
+        }
     }
 }

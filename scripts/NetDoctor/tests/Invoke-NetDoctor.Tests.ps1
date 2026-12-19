@@ -133,6 +133,31 @@ Describe 'NetDoctor run' {
         $json.Outages[0].CauseText | Should -Be 'Wi-Fi connection dropped'
         $json.Log | Should -BeNullOrEmpty
     }
+    It 'with -NoLog and no -Json the console still shows the diagnosis, and no file or Explorer call happens' {
+        Mock Test-PCWatchWindows { $true }
+        Mock Read-NetEvents { [pscustomobject]@{ Network = @((New-Ev 10001 10), (New-Ev 10000 40)); Wlan = @(New-Ev 8003 9); Dhcp = @(); Dns = @(); Sleep = @(); Boot = @() } }
+        Mock Get-NetLive { $script:LiveOk }
+        Mock Open-ReportFolder { throw 'must not open' }
+        $dir = Join-Path $TestDrive 'nolog-text'
+        $text = (Invoke-NetDoctor 3 $dir $false $false $false $false $true 6>&1 | Out-String)
+        $text | Should -Match 'NET DOCTOR'
+        $text | Should -Match 'Wi-Fi connection dropped'
+        $text | Should -Match 'Live test'
+        $text | Should -Not -Match 'Log:'
+        Test-Path -LiteralPath $dir | Should -BeFalse
+        Should -Invoke Open-ReportFolder -Times 0 -Exactly
+        $script:DoctorExit | Should -Be 40
+    }
+    It 'with -Json -NoLog the output is one valid JSON object with Log null' {
+        Mock Test-PCWatchWindows { $true }
+        Mock Read-NetEvents { [pscustomobject]@{ Network = @((New-Ev 10001 10), (New-Ev 10000 40)); Wlan = @(New-Ev 8003 9); Dhcp = @(); Dns = @(); Sleep = @(); Boot = @() } }
+        Mock Get-NetLive { $script:LiveOk }
+        $out = (Invoke-NetDoctor 3 (Join-Path $TestDrive 'nolog-json') $true $false $false $false $true 6>&1 | Out-String)
+        $parsed = $out | ConvertFrom-Json
+        $parsed.Log | Should -BeNullOrEmpty
+        $parsed.PSObject.Properties.Name | Should -Contain 'Log'
+        $parsed.Diagnosis.Count | Should -BeGreaterThan 0
+    }
     It 'writes nothing with -PreflightOnly' {
         Mock Test-PCWatchWindows { $true }
         $dir = Join-Path $TestDrive 'pre'

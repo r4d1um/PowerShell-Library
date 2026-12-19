@@ -47,7 +47,7 @@ param(
     [ValidateRange(1,30)][int]$Days = 3,
     [string]$ReportDir, [switch]$Json, [switch]$PreflightOnly, [switch]$NoRollback, [switch]$NoOpen, [switch]$NoLive, [switch]$NoLog
 )
-$script:Version = '1.1.0'
+$script:Version = '1.1.1'
 Import-Module (Join-Path $PSScriptRoot '../../modules/PCWatch.Core/PCWatch.Core.psd1') -ErrorAction Stop
 
 [Flags()] enum DoctorState {
@@ -392,8 +392,11 @@ function Invoke-NetDoctor {
     $verdict = Get-NetVerdict $diagnosis
     $exit = $ctx.ExitCode
     if (!$exit -and !$only -and $verdict -ne 'HEALTHY') { $exit = 40 }
-    if ($state.Done -and !$NoLog) {
+    if ($state.Done) {
+        # the report lines are also the console output, so they exist with and without a log file
         $lines = @(Get-NetReportLines $diagnosis $verdict $analysis $live $Days)
+    }
+    if ($state.Done -and !$NoLog) {
         try {
             if (!$ReportDir) { $ReportDir = Join-Path $env:LOCALAPPDATA 'NetDoctor' }
             if (!(Test-Path -LiteralPath $ReportDir)) { $null = New-Item -ItemType Directory -Path $ReportDir -ErrorAction Stop }
