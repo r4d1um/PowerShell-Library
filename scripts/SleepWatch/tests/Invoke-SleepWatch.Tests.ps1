@@ -171,7 +171,14 @@ Describe 'SleepWatch run' {
         Mock Get-SleepStandbyAcSeconds { $script:ac }
         Mock Set-SleepStandbyAcSeconds { param([int]$Seconds) $script:setAc.Add($Seconds); $script:ac = $Seconds }
         Mock Get-SleepAdapters { @([pscustomobject]@{ Name = 'Secret NIC 7'; Kind = 'wired'; Supported = $true; Allowed = $script:nicAllowed }) }
-        Mock Set-SleepAdapterPower { param($Name, [bool]$Allow) if ($script:failStep) { throw 'cannot change adapter' }; $script:nicAllowed = $Allow }
+        $script:failUndo = $false
+        $script:stuckNic = $false
+        Mock Set-SleepAdapterPower {
+            param($Name, [bool]$Allow)
+            if ($script:failStep -and -not $Allow) { throw 'cannot change adapter' }
+            if ($script:failUndo -and $Allow) { throw 'cannot set adapter back' }
+            if (-not $script:stuckNic) { $script:nicAllowed = $Allow }
+        }
     }
     It 'diagnoses, writes a report without names or times and changes nothing without -Repair' {
         $dir = Join-Path $TestDrive 'rep1'
@@ -200,9 +207,41 @@ Describe 'SleepWatch run' {
         $r = Invoke-SleepWatch 10 (Join-Path $TestDrive 'rep3') $true $true $false $false $null $true | ConvertFrom-Json
         $r.Repair.Succeeded | Should -BeFalse
         $r.Repair.RolledBack | Should -BeTrue
+        $r.Repair.RollbackStatus | Should -Be 'Complete'
         $r.ExitCode | Should -Be 30
         $script:ac | Should -Be 1800
         $script:setAc.ToArray() | Should -Be @(0, 1800)
+    }
+    It 'a failed undo is not reported as rolled back (exit 35)' {
+        $script:stuckNic = $true      # disabling "works" but verify finds the adapter unchanged -> rollback
+        $script:failUndo = $true
+        $r = Invoke-SleepWatch 10 (Join-Path $TestDrive 'rep5') $true $true $false $false $null $true | ConvertFrom-Json
+        $r.Repair.Succeeded | Should -BeFalse
+        $r.Repair.RolledBack | Should -BeFalse
+        $r.Repair.RollbackStatus | Should -Be 'Incomplete'
+        $r.ExitCode | Should -Be 35
+        $script:ac | Should -Be 1800                 # the other step was still undone
+    }
+    It 'with -NoRollback the changes stay and nothing claims otherwise' {
+        $script:failStep = $true
+        $r = Invoke-SleepWatch 10 (Join-Path $TestDrive 'rep6') $true $true $false $true $null $true | ConvertFrom-Json
+        $r.Repair.Succeeded | Should -BeFalse
+        $r.Repair.RolledBack | Should -BeFalse
+        $r.Repair.RollbackStatus | Should -Be 'Skipped'
+        $script:ac | Should -Be 0
+    }
+    It 'the repair text matches what the rollback did' {
+        Get-SleepRepairNote $false ([pscustomobject]@{ Status = 'NotNeeded' }) | Should -BeLike 'Repair done*'
+        Get-SleepRepairNote $true ([pscustomobject]@{ Status = 'Complete' }) | Should -Be 'Repair failed; the changes were set back.'
+        Get-SleepRepairNote $true ([pscustomobject]@{ Status = 'Skipped' }) | Should -BeLike '*-NoRollback*kept*'
+        Get-SleepRepairNote $true ([pscustomobject]@{ Status = 'Incomplete'; Failed = @('AdapterAwake'); Kept = @() }) | Should -BeLike '*could not be fully set back (AdapterAwake)*'
+        Get-SleepRepairNote $true ([pscustomobject]@{ Status = 'NotNeeded' }) | Should -BeLike '*before anything was changed*'
+    }
+    It 'refuses to change the sleep timeout when the old value cannot be read' {
+        Mock Get-SleepStandbyAcSeconds { $null }
+        $t = @(Get-SleepRepairTasks ([pscustomobject]@{ StandbyAcSeconds = 1800; Adapters = @() }))[0]
+        { & $t.Run } | Should -Throw '*cannot be read*'
+        $script:setAc.Count | Should -Be 0
     }
     It 'asks for an administrator window instead of repairing without one' {
         Mock Test-PCWatchAdmin { $false }

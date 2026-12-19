@@ -85,7 +85,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $script:Name    = 'BrowserWatch'
-$script:Version = '1.0.0'
+$script:Version = '1.0.1'
 
 # PCWatch.Core: next to the installed copy, or in the repository two folders up.
 $coreManifest = @(
@@ -426,6 +426,15 @@ function Get-InventoryFindings ([object[]]$Baseline = @(), [object[]]$Current = 
     $out.ToArray()
 }
 
+# What -AcceptCurrent writes as the new baseline: the current inventory, plus the old entries of
+# profiles that could not be read this time. Without them an accepted run would erase what is known
+# about a profile that is only locked for a moment, and the next change in it would go unnoticed.
+# A profile that is simply gone (not unreadable) is not carried over.
+function Get-BaselineToSave ([object[]]$Baseline = @(), [object[]]$Current = @(), [string[]]$Unreadable = @()) {
+    $keep = @($Baseline | Where-Object { $null -ne $_ -and $Unreadable -contains [string]$_.Scope })
+    @(@($Current | Where-Object { $null -ne $_ }) + $keep)
+}
+
 # Keeps the notification short: at most $Max findings plus a count of the rest.
 function Limit-Findings ([string[]]$Findings, [int]$Max = $script:MaxFindings) {
     $all = @($Findings | Where-Object { $_ })
@@ -502,6 +511,7 @@ function New-ScriptContext ([string]$Data = $DataDir, [bool]$Accept = $AcceptCur
     }
     $script:Inventory       = $null
     $script:SaveBaseline    = $false
+    $script:SaveItems       = @()
     $script:BaselineBackup  = $false
     $script:CreatedBaseline = $false
     $script:CreatedDataDir  = $false
@@ -553,6 +563,9 @@ function New-ScriptContext ([string]$Data = $DataDir, [bool]$Accept = $AcceptCur
                 $old      = if ($null -ne $baseline) { $baseline.Items } else { @() }
                 $found    = @(Get-InventoryFindings -Baseline $old -Current $script:Inventory.Items -Unreadable $unread -FirstRun:($null -eq $baseline))
                 $script:SaveBaseline = ($null -eq $baseline) -or $script:Cfg.Accept
+                $script:SaveItems    = Get-BaselineToSave $old $script:Inventory.Items $unread
+                if ($script:SaveBaseline -and $null -ne $baseline -and $unread.Count) {
+                    Write-Host "    kept the old baseline of $($unread.Count) profile(s) that could not be read" -ForegroundColor Yellow }
                 if ($script:Cfg.Accept -and $null -ne $baseline) {
                     foreach ($f in $found) { Write-Host "    accepted: $f" -ForegroundColor Green }
                     $found = @()
@@ -572,8 +585,8 @@ function New-ScriptContext ([string]$Data = $DataDir, [bool]$Accept = $AcceptCur
                 } else {
                     $script:CreatedBaseline = $true
                 }
-                Save-Baseline -Path $path -Items $script:Inventory.Items
-                Write-Host "    baseline saved: $(@($script:Inventory.Items).Count) item(s)" -ForegroundColor Green }
+                Save-Baseline -Path $path -Items $script:SaveItems
+                Write-Host "    baseline saved: $(@($script:SaveItems).Count) item(s)" -ForegroundColor Green }
             Verify = { -not $script:SaveBaseline -or (Test-Path -LiteralPath $script:Cfg.Baseline -PathType Leaf) }
             Undo   = {
                 $path = $script:Cfg.Baseline

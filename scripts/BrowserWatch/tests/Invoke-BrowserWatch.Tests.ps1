@@ -157,6 +157,17 @@ Describe 'Get-BrowserInventory' {
 # ---------------------------------------------------------------------------
 # Pure logic: findings
 # ---------------------------------------------------------------------------
+Describe 'Get-BaselineToSave' {
+    It 'adds the old items of unreadable profiles to the current inventory' {
+        $old = @((New-TestItem 'extension' 'Chrome a/Default' 'Old (x)' 'enabled'), (New-TestItem 'extension' 'Chrome b/Default' 'Gone (y)' 'enabled'), (New-TestItem 'extension' 'Chrome c/Default' 'Locked (z)' 'enabled'))
+        $cur = @((New-TestItem 'extension' 'Chrome a/Default' 'New (n)' 'enabled'))
+        $r = @(Get-BaselineToSave $old $cur @('Chrome c/Default'))
+        @($r | ForEach-Object { $_.Name }) | Should -Be @('New (n)', 'Locked (z)')
+        @(Get-BaselineToSave $old $cur @()).Count | Should -Be 1
+        @(Get-BaselineToSave @() $cur @('Chrome c/Default')).Count | Should -Be 1
+    }
+}
+
 Describe 'Get-InventoryFindings' {
     BeforeAll {
         $script:base = @(
@@ -318,6 +329,34 @@ Describe 'Monitor run (fake profiles)' {
         $f = @((Invoke-Once).Findings)
         $f.Count | Should -Be 1
         $f[0]    | Should -BeLike 'could not read Edge guest/Default: *'
+    }
+
+    It '-AcceptCurrent keeps the baseline of an unreadable profile, so a later change in it is still seen' {
+        $null = Invoke-Once
+        $guest = Get-ProfileFile $script:pc 'guest' 'Edge'
+        $orig  = [IO.File]::ReadAllText($guest)
+        Set-FileText (Get-ProfileFile $script:pc 'ops' 'Chrome') '"homepage": "https://start.example.org/"' '"homepage": "https://new.example.org/"'
+        [IO.File]::WriteAllText($guest, '{ broken')
+
+        $ctx = Invoke-Once -Accept $true
+        $ctx.ExitCode | Should -Be 0
+        @($ctx.Findings).Count | Should -Be 1
+        @($ctx.Findings)[0] | Should -BeLike 'could not read Edge guest/Default: *'
+        (Read-Baseline $script:baselineFile).Items | Where-Object { $_.Scope -eq 'Edge guest/Default' } | Should -Not -BeNullOrEmpty
+        ((Read-Baseline $script:baselineFile).Items | Where-Object { $_.Name -eq 'homepage' -and $_.Scope -eq 'Chrome ops/Default' }).Value | Should -Be 'https://new.example.org/'
+
+        [IO.File]::WriteAllText($guest, $orig)       # readable again, nothing changed: quiet
+        (Invoke-Once).Findings.Count | Should -Be 0
+        Add-Toolbar                                  # now a change in the formerly unreadable profile
+        @((Invoke-Once).Findings) | Should -Be @("new extension in Edge guest/Default: Search Toolbar ($($script:Toolbar)) [enabled, installed by other software]")
+    }
+
+    It 'a profile that is gone is not carried into the accepted baseline' {
+        $null = Invoke-Once
+        Remove-Item -LiteralPath (Split-Path -Parent (Get-ProfileFile $script:pc 'guest' 'Edge')) -Recurse -Force
+        $ctx = Invoke-Once -Accept $true
+        $ctx.ExitCode | Should -Be 0
+        (Read-Baseline $script:baselineFile).Items | Where-Object { $_.Scope -eq 'Edge guest/Default' } | Should -BeNullOrEmpty
     }
 
     It 'when saving the accepted baseline fails, the old baseline is restored (exit 30, rollback)' {

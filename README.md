@@ -14,7 +14,7 @@ own README and Pester tests; what they share is the module
 | [BackupWatch](scripts/BackupWatch/) | On-demand, read-only Acronis and SMB diagnostics with live checks and a redacted JSON report. |
 | [BrowserWatch](scripts/BrowserWatch/) | Scheduled task that reports new extensions, notification permissions, homepage, search engine and policy changes in Chrome and Edge of every user. Changes nothing. |
 | [DeepScan](scripts/DeepScan/) | On-demand, read-only intensive scan that lists every problem of a Windows PC: event log errors, disks and SMART, system integrity (DISM/SFC), devices, services, boot time, memory, updates, security settings, battery, update failures, persistence, hardening, recovery, router and network quality, clock, proxy and hosts file, hardware errors, backup, and the network analysis of NetDoctor. Log file, Explorer opens on it. Double-click launcher asks for administrator rights. |
-| [DiskSpaceWatch](scripts/DiskSpaceWatch/) | Scheduled task that reports drives that are (almost) full or fill up within days, and what takes the space on a full system drive. Deletes temporary files older than 7 days and the Delivery Optimization cache when the system drive is low. |
+| [DiskSpaceWatch](scripts/DiskSpaceWatch/) | Scheduled task that reports drives that are (almost) full or fill up within days, and what takes the space on a full system drive. Only reports by default; with `-EnableCleanup` it deletes temporary files older than 7 days and the Delivery Optimization cache when the system drive is low. |
 | [NetDoctor](scripts/NetDoctor/) | On-demand, read-only analysis why the internet did not work: outages of the last days from the event logs with a cause each (Wi-Fi drop, DHCP, sleep, restart, lost link), DNS time-outs, a live test of every layer, a log file and the Explorer opened on it. Double-click launcher. |
 | [NetWatch](scripts/NetWatch/) | Scheduled task that reports a lost network or internet connection (adapter, address, router, DNS, internet) and redirections (DNS servers set by hand, hosts file, proxy). Renews a missing DHCP address and clears the DNS cache when that helps. |
 | [RebootWatch](scripts/RebootWatch/) | Scheduled task that reports bluescreens, unexpected shutdowns, a PC not restarted for weeks (Fast Startup) and restarts programs wait for. Changes nothing. |
@@ -69,14 +69,14 @@ every push and pull request that touches a script:
 
 - **Static checks:** ASCII-only sources, valid module manifests and **PSScriptAnalyzer** with [`PSScriptAnalyzerSettings.psd1`](PSScriptAnalyzerSettings.psd1)
   (every excluded rule is explained there),
-- **Pester 5** on Windows PowerShell 5.1. Static checks and Pester run as two parallel jobs.
+- **Pester 5** on Windows PowerShell 5.1 and on PowerShell 7 (both on Windows). Static checks and Pester run as parallel jobs, so four jobs in all; publishing waits for every one of them.
 
 ### Test tools are pinned and cached
 
 The tool versions are pinned in [`tools/test-tools.psd1`](tools/test-tools.psd1).
 [`tools/Install-TestTools.ps1`](tools/Install-TestTools.ps1) saves exactly those versions
 into `.tools/Modules` (git-ignored) and only downloads what is missing there. CI caches
-`.tools` with the hash of the pin file as key, so the modules are downloaded once per OS
+`.tools` with the hash of the pin file as key, so the modules are downloaded once per OS and shell
 and then restored from the cache (3 seconds); installing them on every run took over 3 minutes on
 Windows PowerShell 5.1. To update a tool, change its version in the pin file - the next run
 fills a new cache.

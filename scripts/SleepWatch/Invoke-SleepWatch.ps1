@@ -44,7 +44,7 @@ param(
     [ValidateRange(1,30)][int]$Days = 10,
     [string]$ReportDir, [switch]$Repair, [switch]$Yes, [switch]$Json, [switch]$PreflightOnly, [switch]$NoRollback, [switch]$NoOpen
 )
-$script:Version = '1.1.0'
+$script:Version = '1.2.0'
 Import-Module (Join-Path $PSScriptRoot '../../modules/PCWatch.Core/PCWatch.Core.psd1') -ErrorAction Stop
 
 [Flags()] enum SleepState {
@@ -293,20 +293,40 @@ function Get-SleepRepairTasks ($Config) {
     $ac = $Config.StandbyAcSeconds
     if ($null -ne $ac -and $ac -gt 0) {
         $tasks += @{ State = [SleepState]::StandbyNever; Phase = 'Execute'
-            Run = { $script:PrevStandbyAc = Get-SleepStandbyAcSeconds; Set-SleepStandbyAcSeconds 0 }
+            Run = {
+                $script:PrevStandbyAc = Get-SleepStandbyAcSeconds
+                # without the old value the change could not be undone: do not start
+                if ($null -eq $script:PrevStandbyAc) { throw 'The current sleep timeout cannot be read, nothing was changed' }
+                Set-SleepStandbyAcSeconds 0 }
             Verify = { (Get-SleepStandbyAcSeconds) -eq 0 }
-            Undo = { if ($null -ne $script:PrevStandbyAc) { Set-SleepStandbyAcSeconds $script:PrevStandbyAc } } }
+            Undo = { Set-SleepStandbyAcSeconds $script:PrevStandbyAc } }
     }
     $nics = @($Config.Adapters | Where-Object { $_.Supported -and $_.Allowed })
     if ($nics.Count) {
         $script:RepairAdapters = @($nics | ForEach-Object { $_.Name })
         $script:ChangedAdapters = @()
         $tasks += @{ State = [SleepState]::AdapterAwake; Phase = 'Execute'
-            Run = { foreach ($n in $script:RepairAdapters) { Set-SleepAdapterPower $n $false; $script:ChangedAdapters += $n } }
+            Run = { foreach ($n in $script:RepairAdapters) { $script:ChangedAdapters += $n; Set-SleepAdapterPower $n $false } }
             Verify = { @(Get-SleepAdapters | Where-Object { $_.Name -in $script:RepairAdapters -and $_.Allowed }).Count -eq 0 }
-            Undo = { foreach ($n in $script:ChangedAdapters) { Set-SleepAdapterPower $n $true } } }
+            # every adapter is tried; the failures are thrown together so the rollback shows as incomplete
+            Undo = {
+                $bad = @()
+                foreach ($n in $script:ChangedAdapters) {
+                    try { Set-SleepAdapterPower $n $true } catch { $bad += $_.Exception.Message }
+                }
+                if ($bad.Count) { throw ('could not set {0} adapter(s) back: {1}' -f $bad.Count, ($bad -join '; ')) } } }
     }
     return $tasks
+}
+
+function Get-SleepRepairNote ([bool]$Failed, $Rollback) {
+    if (!$Failed) { return 'Repair done: the PC no longer sleeps on mains power and the network adapters stay on.' }
+    switch ($Rollback.Status) {
+        'Complete'   { 'Repair failed; the changes were set back.' }
+        'Skipped'    { 'Repair failed; -NoRollback was given, so the changes were kept.' }
+        'Incomplete' { 'Repair failed and could not be fully set back ({0}); check the power plan and the network adapter power settings.' -f ((@($Rollback.Failed) + @($Rollback.Kept)) -join ', ') }
+        default      { 'Repair failed before anything was changed.' }
+    }
 }
 
 function Test-SleepYes ($Answer) { return [bool]($Answer -match '^\s*(y|yes|j|ja)\s*$') }
@@ -428,11 +448,12 @@ function Invoke-SleepWatch {
         $afterAc = Get-SleepStandbyAcSeconds
         $afterNics = @(Get-SleepAdapters | Where-Object { $_.Supported -and $_.Allowed })
         $failed = $ctx.ExitCode -ge 30
+        $rb = Get-PCWatchRollbackStatus $ctx $failed ([bool]$NoRollback)
         $repairResult = [ordered]@{
-            Attempted = $true; Succeeded = !$failed; RolledBack = [bool]($failed -and !$NoRollback)
+            Attempted = $true; Succeeded = !$failed; RolledBack = [bool]$rb.RolledBack; RollbackStatus = [string]$rb.Status
             StandbyNever = ($afterAc -eq 0); AdaptersStayOn = ($afterNics.Count -eq 0)
         }
-        $repairNote = if ($failed) { 'Repair failed; the changes were set back.' } else { 'Repair done: the PC no longer sleeps on mains power and the network adapters stay on.' }
+        $repairNote = Get-SleepRepairNote $failed $rb
     } elseif ($repairNote) { $repairResult = [ordered]@{ Attempted = $false; Note = $repairNote } }
     $verdict = Get-SleepVerdict $diagnosis
     $exit = $ctx.ExitCode

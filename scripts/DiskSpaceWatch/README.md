@@ -16,8 +16,9 @@ write its page file or crash dumps.
 | Trend | At the rate of the last 7 days, the drive is full within 7 days (`-FullWithinDays`) |
 | Space users | When the system drive is low: Recycle Bin, `Windows.old`, Windows Update downloads, Delivery Optimization cache, temporary files, memory dumps and the hibernation file that hold more than 1 GB |
 
-DiskSpaceWatch **repairs one thing**, and only when the **system drive is low**: it deletes
-what Disk Cleanup and Storage Sense delete by themselves,
+By default DiskSpaceWatch **only diagnoses and reports**. With **`-EnableCleanup`** it repairs one
+thing, and only when the **system drive is low**: it deletes what Disk Cleanup and Storage Sense
+delete by themselves,
 
 - **temporary files older than 7 days** in `C:\Windows\Temp`, in the temp folder of `SYSTEM`
   and in the temp folder of every user profile (files in use are skipped),
@@ -27,11 +28,16 @@ what Disk Cleanup and Storage Sense delete by themselves,
 Each counts as a repair only when it freed space. Everything else is only reported:
 DiskSpaceWatch never empties the Recycle Bin, never removes `Windows.old`, downloads, dumps or
 the hibernation file, and never touches other drives - those are decisions for a person.
-`-NoRepair` deletes nothing at all.
+`-NoRepair` deletes nothing at all, also together with `-EnableCleanup` (`-NoRepair` wins).
+
+> **Changed in 2.0.0:** the cleanup used to run by default. Now it needs `-EnableCleanup`. A scheduled
+> task registered by an older version keeps its old arguments and keeps deleting until you run
+> `-Install` again (add `-EnableCleanup` there if you want the cleanup). Running the new script
+> over an installed copy without `-Install` reports only.
 
 > **Disclaimer:** DiskSpaceWatch is provided as is, without any warranty (see [LICENSE](../../LICENSE)).
-> It deletes temporary files older than 7 days and the Delivery Optimization cache on the PC it
-> runs on when its system drive is low. Deleted files can not be restored by the script. Use it
+> With `-EnableCleanup` it deletes temporary files older than 7 days and the Delivery
+> Optimization cache on the PC it runs on when its system drive is low. Deleted files can not be restored by the script. Use it
 > only on PCs you look after with the users' knowledge, and at your own risk.
 
 ## Contents
@@ -64,18 +70,21 @@ keeping that layout (or simply the whole repository). On the PC, open **PowerShe
 administrator** in the `scripts\DiskSpaceWatch` folder:
 
 ```powershell
-# 1. Look first, delete nothing
-.\Invoke-DiskSpaceWatch.ps1 -NoRepair
+# 1. Look first, delete nothing (the default)
+.\Invoke-DiskSpaceWatch.ps1
 
 # 2. Install as a scheduled task (every hour and at startup), with push messages;
 #    leave out a backup drive that is meant to be full
 .\Invoke-DiskSpaceWatch.ps1 -Install -ExcludeDrives E: -NotifyUrl https://ntfy.sh/<your-secret-topic>
+
+# 3. Optional: also clean up (permanent) when the system drive is low
+.\Invoke-DiskSpaceWatch.ps1 -Install -EnableCleanup -ExcludeDrives E: -NotifyUrl https://ntfy.sh/<your-secret-topic>
 ```
 
 If the execution policy blocks the script, start it with
 `powershell.exe -ExecutionPolicy Bypass -File .\Invoke-DiskSpaceWatch.ps1`.
 
-A run on a full system drive prints, for example (made-up PC):
+A run with `-EnableCleanup` on a full system drive prints, for example (made-up PC):
 
 ```text
 === Execute   mask=0x001F ===
@@ -103,7 +112,7 @@ A run on a full system drive prints, for example (made-up PC):
 |---|---|---|
 | Preflight | `RunningOnWindows`, `RunningAsAdmin` | must pass, else exit 10 |
 | Preflight | `DrivesFound` | at least one local fixed drive that is not in `-ExcludeDrives` |
-| Execute | `SpaceFreed` | repair: when the system drive is low, delete old temporary files and empty the Delivery Optimization cache (skipped with `-NoRepair`) |
+| Execute | `SpaceFreed` | repair: when the system drive is low, delete old temporary files and empty the Delivery Optimization cache (only with `-EnableCleanup`, never with `-NoRepair`) |
 | Execute | `StatusCollected` | free space of every drive, trend, space users of a low system drive -> findings |
 
 There is no Prepare step and no Post check. A cleanup that can not run (e.g. the Delivery
@@ -184,7 +193,8 @@ emptied the Delivery Optimization cache on C: (freed 2.0 GB)
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `-NoRepair` | | Delete nothing. The trend file is still written. |
+| `-EnableCleanup` | | Allow the permanent cleanup (old temporary files, Delivery Optimization cache) when the system drive is low. Off by default. Stored in the task by `-Install`. |
+| `-NoRepair` | | Delete nothing, also with `-EnableCleanup` (wins). The trend file is still written. |
 | `-MinFreeGB` | `10` | A drive is low with less than this many GB free (1-10000). |
 | `-MinFreePercent` | `5` | A drive is also low with less than this share free (1-50). |
 | `-SystemMinFreeGB` | `20` | The system drive is low with less than this many GB free (1-10000). |
@@ -194,7 +204,7 @@ emptied the Delivery Optimization cache on C: (freed 2.0 GB)
 | `-WhatIf` | | Show which tasks would run. |
 | `-Json` | | No coloured report; one JSON object on stdout. |
 | `-NoRollback` | | On a failure keep every change (for debugging). |
-| `-Install` | | Copy script + PCWatch.Core to `-DataDir`, register event source and scheduled task; stores `-NoRepair`, the limits, `-ExcludeDrives`, `-KeepDays` and `-NotifyUrl` in the task. |
+| `-Install` | | Copy script + PCWatch.Core to `-DataDir`, register event source and scheduled task; stores `-EnableCleanup` or `-NoRepair`, the limits, `-ExcludeDrives`, `-KeepDays` and `-NotifyUrl` in the task. |
 | `-Uninstall` | | Remove the scheduled task (logs stay). |
 | `-IntervalMinutes` | `60` | Install only: how often the task runs (15-1440). It also runs 2 minutes after every start. |
 | `-KeepDays` | `30` | Logs older than this are deleted. |

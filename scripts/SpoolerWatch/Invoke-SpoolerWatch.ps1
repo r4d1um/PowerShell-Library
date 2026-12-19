@@ -95,7 +95,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $script:Name    = 'SpoolerWatch'
-$script:Version = '1.1.0'
+$script:Version = '1.1.1'
 
 # PCWatch.Core: next to the installed copy, or in the repository two folders up.
 $coreManifest = @(
@@ -274,6 +274,8 @@ function New-ScriptContext (
         Grace    = $Grace
     }
     $script:MovedFiles        = [System.Collections.Generic.List[object]]::new()
+    $script:SpoolerTouched    = $false     # Run stopped the service (or may have)
+    $script:SpoolerWasRunning = $false     # service state before the repair
     $script:Quarantine        = $null
     $script:CreatedQuarantine = $false
     $script:OldStartMode      = $null
@@ -378,6 +380,9 @@ function New-ScriptContext (
                 foreach ($j in $stuck) {
                     Write-Host ("    stuck: {0} #{1} '{2}' {3} min {4}" -f $j.Printer, $j.Id, $j.Document, $j.AgeMinutes, $j.Status) -ForegroundColor Yellow
                 }
+                # remember the service state first: Undo puts it back whatever happened to the files
+                $script:SpoolerWasRunning = ((Get-SpoolerInfo).State -eq 'Running')
+                $script:SpoolerTouched    = $true
                 Stop-Spooler
                 foreach ($f in $files) {
                     $dst = Join-Path $script:Quarantine $f.Name
@@ -386,15 +391,29 @@ function New-ScriptContext (
                 }
                 Start-Spooler
                 $script:Repairs.Add("cleared $($stuck.Count) stuck job(s), moved $($files.Count) spool file(s) to quarantine") }
+            # Undo restores the files that were moved (also when the first move failed and the list is
+            # empty) and then the service state it found. A step that fails does not stop the next
+            # one; the errors are thrown at the end so the rollback is reported as incomplete.
             Undo   = {
-                if ($script:MovedFiles.Count -eq 0) { return }
-                Stop-Spooler
-                foreach ($m in $script:MovedFiles) {
-                    if ((Test-Path -LiteralPath $m.To) -and -not (Test-Path -LiteralPath $m.From)) {
-                        Move-Item -LiteralPath $m.To -Destination $m.From }
+                if (-not $script:SpoolerTouched -and $script:MovedFiles.Count -eq 0) { return }
+                $failed = [System.Collections.Generic.List[string]]::new()
+                if ($script:MovedFiles.Count -gt 0) {
+                    try { Stop-Spooler } catch { $failed.Add("stop spooler: $($_.Exception.Message)") }
+                    foreach ($m in @($script:MovedFiles)) {
+                        try {
+                            if ((Test-Path -LiteralPath $m.To) -and -not (Test-Path -LiteralPath $m.From)) {
+                                Move-Item -LiteralPath $m.To -Destination $m.From -ErrorAction Stop }
+                            [void]$script:MovedFiles.Remove($m)
+                        } catch { $failed.Add("restore $([IO.Path]::GetFileName($m.From)): $($_.Exception.Message)") }
+                    }
                 }
-                $script:MovedFiles.Clear()
-                Start-Spooler } }
+                try {
+                    $running = ((Get-SpoolerInfo).State -eq 'Running')
+                    if ($script:SpoolerWasRunning -and -not $running) { Start-Spooler }
+                    elseif (-not $script:SpoolerWasRunning -and $running) { Stop-Spooler }
+                } catch { $failed.Add("restore spooler state: $($_.Exception.Message)") }
+                $script:SpoolerTouched = $false
+                if ($failed.Count -gt 0) { throw ($failed -join '; ') } } }
 
         # starting a stopped spooler can't sensibly be undone -> no Undo, runs last
         [pscustomobject]@{ State = [State]::SpoolerHealthy; Phase = 'Execute'

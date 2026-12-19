@@ -192,6 +192,17 @@ normal users may create folders and would then own them - and could replace the 
 SYSTEM runs. The install therefore resets owner and permissions of the data folder (and of
 the shared `PCWatch` folder above it) before it copies anything.
 
+The install does not trust that step blindly. Every `icacls` call must succeed (an empty
+folder has nothing to reset and is fine; a failed reset of existing content stops the install),
+links are never followed, and afterwards the **whole code path** is checked: the data folder and
+the `PCWatch` folder (owner, protected permissions), every file and folder below the data folder
+(owner, nobody but SYSTEM and Administrators may write, no reparse points), every folder above it
+(nobody else may rename or re-permission them) and, after the copy, the installed script and
+module files against their source (SHA-256). If anything fails the install stops before the
+scheduled task is registered or changed; old files and the old task stay as they were. A custom
+`-DataDir` therefore has to sit below folders only Administrators control (for example
+`C:\ProgramData\...`, not `C:\Users\<name>\...`).
+
 ## Functions
 
 | Function | Purpose |
@@ -201,6 +212,7 @@ the shared `PCWatch` folder above it) before it copies anything.
 | `Invoke-PCWatchRun` | Preflight -> Prepare -> Execute/Post -> Commit or Rollback; sets `ExitCode`. |
 | `Invoke-PCWatchPreflight` / `-Prepare` / `-Execute` | The single steps (used by tests). |
 | `Invoke-PCWatchScript` | Whole run with transcript, banner and `Complete-PCWatchRun`. |
+| `Get-PCWatchRollbackStatus` | What the rollback of a run really did: `NotNeeded`, `Skipped`, `Complete` or `Incomplete`, with the steps that failed or were kept. |
 | `Complete-PCWatchRun` | Status files, event log, notification, housekeeping. |
 | `New-PCWatchRunRecord`, `Format-PCWatchMessage`, `Test-PCWatchShouldNotify` | Pure helpers behind it. |
 | `Invoke-PCWatchHousekeeping` | Deletes old entries in the given subfolders. |
