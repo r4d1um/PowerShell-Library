@@ -199,6 +199,124 @@ Describe 'DeepScan network setup' {
     }
 }
 
+Describe 'DeepScan network quality and router' {
+    BeforeAll {
+        function New-Ping ($Lost = 0, $Avg = 2, $Sent = 20) { [pscustomobject]@{ Sent = $Sent; Lost = $Lost; AvgMs = $Avg; MaxMs = $Avg + 3 } }
+    }
+    It 'quality: a clean line is quiet' {
+        @(Get-ScanNetQualityFindings ([pscustomobject]@{ Gateway = (New-Ping); Internet = (New-Ping 0 25); Dns = @([pscustomobject]@{ Index = 1; Ms = 20 }) }) $Ctx).Count | Should -Be 0
+    }
+    It 'quality: tells a bad link at home from a fault behind the router' {
+        $lan = @(Get-ScanNetQualityFindings ([pscustomobject]@{ Gateway = (New-Ping 4); Internet = (New-Ping 4); Dns = @() }) $Ctx)
+        $lan[0].Level | Should -Be 'PROBLEM'
+        $lan[0].Title | Should -BeLike '*inside your home*'
+        $isp = @(Get-ScanNetQualityFindings ([pscustomobject]@{ Gateway = (New-Ping 0); Internet = (New-Ping 5); Dns = @() }) $Ctx)
+        $isp[0].Title | Should -BeLike '*behind the router*'
+    }
+    It 'quality: slow router, slow internet, slow DNS' {
+        $f = @(Get-ScanNetQualityFindings ([pscustomobject]@{ Gateway = (New-Ping 0 40); Internet = (New-Ping 0 150); Dns = @([pscustomobject]@{ Index = 1; Ms = 500 }, [pscustomobject]@{ Index = 2; Ms = $null }) }) $Ctx)
+        $f.Count | Should -Be 3
+    }
+    It 'reads the router answer' {
+        $xml = '<s:Envelope><s:Body><u:GetStatusInfoResponse><NewConnectionStatus>Connected</NewConnectionStatus><NewLastConnectionError>ERROR_NONE</NewLastConnectionError><NewUptime>5400</NewUptime></u:GetStatusInfoResponse></s:Body></s:Envelope>'
+        $r = Get-ScanUpnpStatus $xml
+        $r.Status | Should -Be 'Connected'
+        $r.UptimeSeconds | Should -Be 5400
+        Get-ScanUpnpStatus '<html>no</html>' | Should -BeNullOrEmpty
+    }
+    It 'router: not connected, last error, recent reconnect' {
+        (Get-ScanRouterFindings ([pscustomobject]@{ Status = 'Disconnected'; LastError = 'ERROR_NONE'; UptimeSeconds = 0 }) $Ctx)[0].Level | Should -Be 'PROBLEM'
+        (Get-ScanRouterFindings ([pscustomobject]@{ Status = 'Connected'; LastError = 'ERROR_ISP_TIME_OUT'; UptimeSeconds = 90000 }) $Ctx)[0].Title | Should -BeLike '*ERROR_ISP_TIME_OUT*'
+        (Get-ScanRouterFindings ([pscustomobject]@{ Status = 'Connected'; LastError = 'ERROR_NONE'; UptimeSeconds = 600 }) $Ctx)[0].Title | Should -BeLike '*reconnected recently*'
+        @(Get-ScanRouterFindings ([pscustomobject]@{ Status = 'Connected'; LastError = 'ERROR_NONE'; UptimeSeconds = 90000 }) $Ctx).Count | Should -Be 0
+    }
+    It 'router: the log gets the link line, and a router without UPnP is not applicable' {
+        @(Get-ScanRouterDetails ([pscustomobject]@{ Status = 'Connected'; LastError = ''; UptimeSeconds = 7200 }) $Ctx)[0] | Should -BeLike '*Connected*online for 2.0 h*'
+        Mock Get-ScanModules { @(@{ Name = 'Router (UPnP)'; Reader = 'Read-ScanRouter'; Analyser = 'Get-ScanRouterFindings'; Details = 'Get-ScanRouterDetails' }) }
+        Mock Read-ScanRouter { [pscustomobject]@{ NotApplicable = $true } }
+        $r = Invoke-ScanModules $Ctx
+        $r.NotApplicable | Should -Be @('Router (UPnP)')
+        $r.NotChecked.Count | Should -Be 0
+    }
+    It 'plan: network modules follow -NoNetwork and -Quick' {
+        $all = @(Get-ScanModules ([pscustomobject]@{ Quick = $false; NoNetwork = $false }) | ForEach-Object { $_.Name })
+        $all | Should -Contain 'Router (UPnP)'
+        $all | Should -Contain 'Network quality'
+        $quick = @(Get-ScanModules ([pscustomobject]@{ Quick = $true; NoNetwork = $false }) | ForEach-Object { $_.Name })
+        $quick | Should -Contain 'Router (UPnP)'
+        $quick | Should -Not -Contain 'Network quality'
+        @(Get-ScanModules ([pscustomobject]@{ Quick = $false; NoNetwork = $true }) | ForEach-Object { $_.Name }) | Should -Not -Contain 'Router (UPnP)'
+    }
+}
+
+Describe 'DeepScan persistence, updates, hardening' {
+    It 'finds unquoted service paths' {
+        Test-ScanUnquotedServicePath 'C:\Program Files\App\svc.exe -k run' | Should -BeTrue
+        Test-ScanUnquotedServicePath '"C:\Program Files\App\svc.exe" -k run' | Should -BeFalse
+        Test-ScanUnquotedServicePath 'C:\Tools\svc.exe -k "a b"' | Should -BeFalse
+    }
+    It 'persistence: risky tasks and services and WMI are problems, missing and unquoted hints' {
+        $raw = [pscustomobject]@{
+            Tasks = @([pscustomobject]@{ Name = 'Bad'; Exists = $true; Risky = $true }, [pscustomobject]@{ Name = 'Old'; Exists = $false; Risky = $false }, [pscustomobject]@{ Name = 'Fine'; Exists = $true; Risky = $false })
+            Services = @([pscustomobject]@{ Name = 'Svc1'; Risky = $true; Unquoted = $false }, [pscustomobject]@{ Name = 'Svc2'; Risky = $false; Unquoted = $true })
+            WmiConsumers = 1 }
+        $f = @(Get-ScanPersistenceFindings $raw $Ctx)
+        @($f | Where-Object Level -eq 'PROBLEM').Count | Should -Be 3
+        @($f | Where-Object Level -eq 'HINT').Count | Should -Be 2
+        @(Get-ScanPersistenceFindings ([pscustomobject]@{ Tasks = @(); Services = @(); WmiConsumers = 0 }) $Ctx).Count | Should -Be 0
+    }
+    It 'update failures: names the code and what to do' {
+        $raw = [pscustomobject]@{ Failures = @(1..3 | ForEach-Object { [pscustomobject]@{ At = Get-Date; Code = '0x80073712' } }); SystemFreeGB = 5; Wsus = $true; Blocked = $true; PausedDays = 12 }
+        $f = @(Get-ScanUpdateFailureFindings $raw $Ctx)
+        $f[0].Level | Should -Be 'PROBLEM'
+        $f[0].Actions[0] | Should -BeLike '*RestoreHealth*'
+        $f.Count | Should -Be 5
+        @(Get-ScanUpdateFailureFindings ([pscustomobject]@{ Failures = @(); SystemFreeGB = 100; Wsus = $false; Blocked = $false; PausedDays = $null }) $Ctx).Count | Should -Be 0
+    }
+    It 'hardening: failed sign-ins, admins, tamper protection, PowerShell 2' {
+        @(Get-ScanHardeningFindings ([pscustomobject]@{ FailedLogons = 5; Admins = 1; Tamper = $true; PsV2 = $false }) $Ctx).Count | Should -Be 0
+        (Get-ScanHardeningFindings ([pscustomobject]@{ FailedLogons = 150; Admins = $null; Tamper = $null; PsV2 = $null }) $Ctx)[0].Level | Should -Be 'PROBLEM'
+        (Get-ScanHardeningFindings ([pscustomobject]@{ FailedLogons = 30; Admins = $null; Tamper = $null; PsV2 = $null }) $Ctx)[0].Level | Should -Be 'HINT'
+        @(Get-ScanHardeningFindings ([pscustomobject]@{ FailedLogons = $null; Admins = 4; Tamper = $false; PsV2 = $true }) $Ctx).Count | Should -Be 3
+    }
+}
+
+Describe 'DeepScan boot, recovery, processes, power, certificates' {
+    It 'boot slowdowns need repeated 10 s or more' {
+        $rows = @(1..2 | ForEach-Object { [pscustomobject]@{ Name = 'slow.exe'; Ms = 20000 } }) + @([pscustomobject]@{ Name = 'once.exe'; Ms = 30000 }) + @(1..3 | ForEach-Object { [pscustomobject]@{ Name = 'quick.exe'; Ms = 2000 } })
+        $f = @(Get-ScanBootSlowFindings ([pscustomobject]@{ Rows = $rows }) $Ctx)
+        $f.Count | Should -Be 1
+        $f[0].Title | Should -BeLike '*slow.exe (+20 s)*'
+        $f[0].Title | Should -Not -BeLike '*once.exe*'
+        @(Get-ScanBootSlowFindings ([pscustomobject]@{ Rows = @() }) $Ctx).Count | Should -Be 0
+    }
+    It 'recovery: WinRE off, no restore point, old restore point' {
+        @(Get-ScanRecoveryFindings ([pscustomobject]@{ WinRe = $false; RestorePoints = 0; NewestDays = $null }) $Ctx).Count | Should -Be 2
+        (Get-ScanRecoveryFindings ([pscustomobject]@{ WinRe = $true; RestorePoints = 3; NewestDays = 90 }) $Ctx)[0].Title | Should -BeLike '*90 days*'
+        @(Get-ScanRecoveryFindings ([pscustomobject]@{ WinRe = $null; RestorePoints = $null; NewestDays = $null }) $Ctx).Count | Should -Be 0
+    }
+    It 'processes: risky ones are a problem, the details list users and listeners' {
+        $raw = [pscustomobject]@{ TopMem = @([pscustomobject]@{ Name = 'chrome'; MB = 900 }); TopCpu = @([pscustomobject]@{ Name = 'sys'; Seconds = 50 }); Risky = @('dropper')
+            Listeners = @([pscustomobject]@{ Name = 'svchost'; Ports = @(135, 445) }) }
+        (Get-ScanProcessFindings $raw $Ctx)[0].Title | Should -BeLike '*dropper*'
+        $d = (Get-ScanProcessDetails $raw $Ctx) -join "`n"
+        $d | Should -Match 'chrome \(900 MB\)'
+        $d | Should -Match 'svchost \(port 135, 445\)'
+        @(Get-ScanProcessFindings ([pscustomobject]@{ TopMem = @(); TopCpu = @(); Risky = @(); Listeners = @() }) $Ctx).Count | Should -Be 0
+    }
+    It 'power plan and certificates' {
+        @(Get-ScanPowerFindings ([pscustomobject]@{ Plan = 'PowerSaver'; HasBattery = $false }) $Ctx).Count | Should -Be 1
+        @(Get-ScanPowerFindings ([pscustomobject]@{ Plan = 'PowerSaver'; HasBattery = $true }) $Ctx).Count | Should -Be 0
+        @(Get-ScanPowerFindings ([pscustomobject]@{ Plan = 'Balanced'; HasBattery = $false }) $Ctx).Count | Should -Be 0
+        @(Get-ScanCertFindings ([pscustomobject]@{ Expired = 2 }) $Ctx).Count | Should -Be 1
+        @(Get-ScanCertFindings ([pscustomobject]@{ Expired = 0 }) $Ctx).Count | Should -Be 0
+    }
+    It 'the plan holds the new local modules' {
+        $names = @(Get-ScanModules ([pscustomobject]@{ Quick = $false; NoNetwork = $true }) | ForEach-Object { $_.Name })
+        foreach ($n in 'Update failures', 'Persistence', 'Hardening', 'Boot slowdowns', 'Recovery', 'Processes and ports', 'Power plan', 'Certificates') { $names | Should -Contain $n }
+    }
+}
+
 Describe 'DeepScan network details' {
     BeforeAll {
         $script:NetRaw = [pscustomobject]@{

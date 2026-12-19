@@ -6,6 +6,10 @@ a script's version is `$script:Version` at the top of the script, the module's v
 
 ## PowerShell-Library
 
+### 2.8.0 - 2026-12-19
+
+- DeepScan 1.4.0: eleven new checks (update failures, persistence, hardening, boot slowdowns, recovery, processes and ports, power plan, certificates, router by UPnP, network quality).
+
 ### 2.7.1 - 2026-12-19
 
 - CI: static checks and Pester run as two parallel Windows jobs, the Linux job is gone, the analyzer runs once per folder. README describes the new CI. No script changed.
@@ -99,6 +103,10 @@ a script's version is `$script:Version` at the top of the script, the module's v
   tests, version inventory and SHA-256 checksums.
 
 ## DeepScan
+
+### 1.4.0 - 2026-12-19
+
+- New modules: Update failures (error codes with a remedy, blocking policies, pause, free space), Persistence (scheduled tasks and services from risky folders, unquoted service paths, WMI consumers), Hardening (failed sign-ins, administrators, tamper protection, PowerShell 2.0), Boot slowdowns, Recovery (WinRE, restore points), Processes and ports, Power plan, Certificates, Router (UPnP link status and online time, no login), Network quality (packet loss and latency to router and internet, DNS answer times; not with `-Quick`).
 
 ### 1.3.0 - 2026-12-19
 

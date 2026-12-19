@@ -20,8 +20,8 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 | Switch | Effect |
 |---|---|
 | `-Days 30` | Days of event history to read (1-90, default 14). |
-| `-Quick` | Skip the slow integrity scan (DISM `/ScanHealth` and `sfc /verifyonly`, 5 to 20 minutes); DISM `/CheckHealth` still runs. |
-| `-NoNetwork` | Skip the network module. |
+| `-Quick` | Skip the slow integrity scan (DISM `/ScanHealth` and `sfc /verifyonly`, 5 to 20 minutes) and the network quality measurement; DISM `/CheckHealth` still runs. |
+| `-NoNetwork` | Skip all network modules (setup, router, quality, NetDoctor). |
 | `-NoOpen` | Do not open the Explorer. |
 | `-Json` | Print one JSON object instead of the screen. |
 
@@ -45,6 +45,15 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 | Autostart | Run-key and Startup-folder entries that point to nothing, to Temp / Downloads / Public, or are scripts in the Startup folder |
 | File system | dirty bit, read-only chkdsk scan (not with `-Quick`, needs administrator), TRIM on SSDs, BitLocker on the system drive, disk power-on hours |
 | Age | Windows build past its support end (Home/Pro, table in the script), BIOS older than 4 years, graphics and network drivers older than 3 years, unsigned drivers |
+| Update failures | error codes of failed update downloads and installations with what to do about them, policies that block or redirect updates, pause, free space on the system drive |
+| Persistence | scheduled tasks and services that start from Temp / Downloads / Public, tasks pointing to nothing, unquoted service paths with a space, WMI event consumers |
+| Hardening | failed sign-ins (event 4625, needs administrator), number of administrators, Defender tamper protection, PowerShell 2.0 |
+| Boot slowdowns | programs that slowed the boot by 10 s or more, repeatedly (Diagnostics-Performance event 101) |
+| Recovery | Windows recovery environment on or off, restore points (none, or the newest is 60 days old) |
+| Processes | programs running from Temp / Downloads / Public; the log lists the largest RAM and CPU users and programs listening on the network (no addresses) |
+| Power plan, Certificates | "Power saver" on a PC without a battery; expired certificates in the personal and computer stores |
+| Router | the router's own internet link status, last connection error and online time, asked by UPnP without a login (FRITZ!Box and others). "Not applicable" when the router has UPnP off. Not with `-NoNetwork`. |
+| Net quality | 20 pings each to the router and to the internet (packet loss, latency) and the answer time of up to 3 DNS servers; tells a bad link at home from a fault behind the router. About 10 seconds. Not with `-Quick` or `-NoNetwork`. |
 | Net setup | per adapter: connection, self-assigned 169.254 address, DHCP on/off, expired lease, default gateway, DNS servers (none, dead, set by hand), weak Wi-Fi signal, DHCP client warnings and errors |
 | Network | the [NetDoctor](../NetDoctor/) analysis (outages with causes, DNS, live test). Its outage list and live test are copied into the DeepScan log as "Details: Network", also when nothing was found, so one file is enough. NetDoctor runs without a log of its own. |
 

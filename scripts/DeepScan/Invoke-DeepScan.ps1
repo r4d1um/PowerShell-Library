@@ -23,6 +23,15 @@
       Security   details: Defender detections and exclusions, RDP, guest, accounts without a password, shares
       Autostart  Run-key and Startup-folder entries that point to nothing or to Temp / Downloads
       File system  dirty bit, read-only chkdsk scan, TRIM, BitLocker, disk power-on hours
+      Update failures  error codes of failed updates, blocking policies, pause, free space
+      Persistence      scheduled tasks and services from Temp / Downloads, unquoted service paths, WMI consumers
+      Hardening        failed sign-ins, many administrators, Defender tamper protection, PowerShell 2.0
+      Boot slowdowns   programs that repeatedly slow the boot
+      Recovery         Windows recovery environment, restore points
+      Processes and ports  programs started from Temp, largest users, listening ports
+      Power plan, Certificates
+      Router (UPnP)    the router's own internet link status and online time (no login)
+      Net quality      packet loss and latency to the router and the internet, DNS answer times
       Age        Windows build past its support end, old BIOS, old graphics/network drivers, unsigned drivers
       Net setup  per adapter: connection, self-assigned (169.254) address, DHCP, lease, gateway, DNS
                  servers (set by hand, answering), Wi-Fi signal, DHCP client errors
@@ -63,7 +72,7 @@ param(
     [ValidateRange(1,90)][int]$Days = 14,
     [string]$ReportDir, [switch]$Quick, [switch]$NoNetwork, [switch]$Json, [switch]$PreflightOnly, [switch]$NoRollback, [switch]$NoOpen
 )
-$script:Version = '1.3.0'
+$script:Version = '1.4.0'
 Import-Module (Join-Path $PSScriptRoot '../../modules/PCWatch.Core/PCWatch.Core.psd1') -ErrorAction Stop
 
 [Flags()] enum ScanState {
@@ -374,6 +383,206 @@ function Read-ScanAge ($Ctx) {
     return [pscustomobject]@{ Build = $build; Business = $business; BiosAgeDays = $bios; Drivers = $drivers }
 }
 
+function Measure-ScanPing ([string]$Address, [int]$Count = 20, [int]$TimeoutMs = 1000) {
+    $ping = [System.Net.NetworkInformation.Ping]::new()
+    $ms = @()
+    $lost = 0
+    try {
+        foreach ($i in 1..$Count) {
+            try { $r = $ping.Send($Address, $TimeoutMs); if ($r.Status -eq 'Success') { $ms += [int]$r.RoundtripTime } else { $lost++ } } catch { $lost++ }
+            Start-Sleep -Milliseconds 150
+        }
+    } finally { $ping.Dispose() }
+    return [pscustomobject]@{ Sent = $Count; Lost = $lost
+        AvgMs = $(if ($ms.Count) { [int](($ms | Measure-Object -Average).Average) } else { $null })
+        MaxMs = $(if ($ms.Count) { [int](($ms | Measure-Object -Maximum).Maximum) } else { $null }) }
+}
+
+function Get-ScanGateway {
+    try {
+        $r = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction Stop | Where-Object { $_.NextHop -and $_.NextHop -ne '0.0.0.0' } | Sort-Object RouteMetric | Select-Object -First 1)
+        if ($r.Count) { return [string]$r[0].NextHop }
+    } catch { return $null }
+    return $null
+}
+
+function Measure-ScanDnsTime ([string]$Server, [int]$Tries = 3) {
+    $t = @()
+    foreach ($i in 1..$Tries) {
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        try { $null = Resolve-DnsName -Name $script:ProbeHost -Server $Server -DnsOnly -QuickTimeout -NoHostsFile -ErrorAction Stop; $t += [int]$sw.ElapsedMilliseconds } catch { Write-Verbose 'dns try failed' }
+    }
+    if (!$t.Count) { return $null }
+    return [int](($t | Measure-Object -Average).Average)
+}
+
+function Read-ScanNetQuality ($Ctx) {
+    # About 10 seconds: 20 pings to the router and to the internet, DNS answer times. Addresses are not kept.
+    $gw = Get-ScanGateway
+    if (!$gw) { return $null }
+    $dns = @()
+    try {
+        $servers = @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction Stop | Where-Object { $_.ServerAddresses } | ForEach-Object { $_.ServerAddresses } | Select-Object -Unique | Select-Object -First 3)
+        $i = 0
+        foreach ($s in $servers) { $i++; $dns += [pscustomobject]@{ Index = $i; Ms = (Measure-ScanDnsTime $s) } }
+    } catch { $dns = @() }
+    return [pscustomobject]@{ Gateway = (Measure-ScanPing $gw); Internet = (Measure-ScanPing '1.1.1.1'); Dns = $dns }
+}
+
+function Get-ScanUpnpStatus ([string]$Xml) {
+    # The answer of the router's GetStatusInfo (UPnP IGD / FRITZ!Box TR-064): link status, last error, seconds online.
+    if ($Xml -notmatch '<NewConnectionStatus>([^<]*)</NewConnectionStatus>') { return $null }
+    $status = $Matches[1]
+    $err = if ($Xml -match '<NewLastConnectionError>([^<]*)</NewLastConnectionError>') { $Matches[1] } else { '' }
+    $up = if ($Xml -match '<NewUptime>(\d+)</NewUptime>') { [long]$Matches[1] } else { $null }
+    return [pscustomobject]@{ Status = $status; LastError = $err; UptimeSeconds = $up }
+}
+
+function Read-ScanRouter ($Ctx) {
+    # No login needed. A router without UPnP answers nothing: then this does not apply.
+    $gw = Get-ScanGateway
+    if (!$gw) { return $null }
+    foreach ($svc in @(@{ Path = '/igdupnp/control/WANIPConn1'; Type = 'urn:schemas-upnp-org:service:WANIPConnection:1' }
+                       @{ Path = '/igdupnp/control/WANPPPConn1'; Type = 'urn:schemas-upnp-org:service:WANPPPConnection:1' })) {
+        $body = '<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:GetStatusInfo xmlns:u="{0}"/></s:Body></s:Envelope>' -f $svc.Type
+        $ProgressPreference = 'SilentlyContinue'
+        try {
+            $r = Invoke-WebRequest -Uri ('http://{0}:49000{1}' -f $gw, $svc.Path) -Method Post -Body $body -ContentType 'text/xml; charset="utf-8"' -Headers @{ SOAPAction = ('"{0}#GetStatusInfo"' -f $svc.Type) } -UseBasicParsing -TimeoutSec 4 -ErrorAction Stop
+            $st = Get-ScanUpnpStatus ([string]$r.Content)
+            if ($st) { return $st }
+        } catch { continue }
+    }
+    return [pscustomobject]@{ NotApplicable = $true }
+}
+
+function Test-ScanUnquotedServicePath ([string]$Path) {
+    # A service path with a space in the program part and no quotes: Windows may start a program planted in a parent folder.
+    if ($Path -match '^\s*"') { return $false }
+    if ($Path -match '(?i)^\s*([A-Za-z]:\\.+?\.exe)') { return ($Matches[1] -match '\s') }
+    return $false
+}
+
+function Read-ScanPersistence ($Ctx) {
+    $tasks = $null
+    try {
+        $tasks = @(Get-ScheduledTask -ErrorAction Stop | Where-Object { $_.TaskPath -notlike '\Microsoft\*' } | ForEach-Object {
+            $t = $_
+            foreach ($a in @($t.Actions)) {
+                if ($a.PSObject.Properties['Execute'] -and $a.Execute) {
+                    $p = Get-ScanExePath ([string]$a.Execute)
+                    if ($p) { [pscustomobject]@{ Name = [string]$t.TaskName; Exists = (Test-Path -LiteralPath $p); Risky = (Test-ScanRiskyPath $p) } }
+                }
+            } })
+    } catch { $tasks = $null }
+    $svcs = $null
+    try {
+        $svcs = @(Get-CimInstance Win32_Service -ErrorAction Stop | Where-Object { $_.PathName } | ForEach-Object {
+            $p = Get-ScanExePath ([string]$_.PathName)
+            [pscustomobject]@{ Name = [string]$_.DisplayName; Risky = [bool]($p -and (Test-ScanRiskyPath $p)); Unquoted = (Test-ScanUnquotedServicePath ([string]$_.PathName)) } })
+    } catch { $svcs = $null }
+    $wmi = 0
+    try { $wmi = @(Get-CimInstance -Namespace root/subscription -ClassName CommandLineEventConsumer -ErrorAction Stop).Count + @(Get-CimInstance -Namespace root/subscription -ClassName ActiveScriptEventConsumer -ErrorAction Stop).Count } catch { $wmi = 0 }
+    if ($null -eq $tasks -and $null -eq $svcs) { return $null }
+    return [pscustomobject]@{ Tasks = @($tasks); Services = @($svcs); WmiConsumers = $wmi }
+}
+
+function Read-ScanUpdateFailures ($Ctx) {
+    $fail = @()
+    try {
+        $e = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-WindowsUpdateClient/Operational'; Id = 20, 25, 31; StartTime = $Ctx.Since } -MaxEvents 500 -ErrorAction Stop)
+        $fail = @($e | ForEach-Object { $c = ''; if ([string]$_.Message -match '0x[0-9A-Fa-f]{8}') { $c = $Matches[0].ToLower() }; [pscustomobject]@{ At = [datetime]$_.TimeCreated; Code = $c } })
+    } catch { if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') { return $null } }
+    $free = $null
+    try { $free = [math]::Round(([IO.DriveInfo]$env:SystemDrive).AvailableFreeSpace / 1GB, 1) } catch { $free = $null }
+    $pol = Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate' -ErrorAction SilentlyContinue
+    $wsus = [bool]($pol -and $pol.PSObject.Properties['WUServer'] -and $pol.WUServer)
+    $blocked = [bool]($pol -and (($pol.PSObject.Properties['DisableWindowsUpdateAccess'] -and $pol.DisableWindowsUpdateAccess -eq 1) -or ($pol.PSObject.Properties['NoAutoUpdate'] -and $pol.NoAutoUpdate -eq 1)))
+    $pausedDays = $null
+    $ux = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings' -ErrorAction SilentlyContinue
+    if ($ux -and $ux.PSObject.Properties['PauseUpdatesExpiryTime'] -and $ux.PauseUpdatesExpiryTime) {
+        try { $left = ([datetime]$ux.PauseUpdatesExpiryTime) - (Get-Date); if ($left.TotalDays -gt 0) { $pausedDays = [int]$left.TotalDays } } catch { $pausedDays = $null }
+    }
+    return [pscustomobject]@{ Failures = $fail; SystemFreeGB = $free; Wsus = $wsus; Blocked = $blocked; PausedDays = $pausedDays }
+}
+
+function Read-ScanHardening ($Ctx) {
+    $r = [ordered]@{ FailedLogons = $null; Admins = $null; Tamper = $null; PsV2 = $null }
+    try { $r.FailedLogons = @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4625; StartTime = $Ctx.Since } -MaxEvents 5000 -ErrorAction Stop).Count }
+    catch { if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { $r.FailedLogons = 0 } }
+    try { $r.Admins = @(Get-LocalGroupMember -SID 'S-1-5-32-544' -ErrorAction Stop).Count } catch { Write-Verbose 'no admin group' }
+    try { $r.Tamper = [bool](Get-MpComputerStatus -ErrorAction Stop).IsTamperProtected } catch { Write-Verbose 'no tamper info' }
+    try { $r.PsV2 = ([string](Get-WindowsOptionalFeature -Online -FeatureName MicrosoftWindowsPowerShellV2Root -ErrorAction Stop).State -eq 'Enabled') } catch { Write-Verbose 'no feature info' }
+    if ($null -eq $r.FailedLogons -and $null -eq $r.Admins -and $null -eq $r.Tamper -and $null -eq $r.PsV2) { return $null }
+    return [pscustomobject]$r
+}
+
+function Read-ScanBootSlow ($Ctx) {
+    # Diagnostics-Performance event 101: a program slowed the boot down (degradation time in ms).
+    try {
+        $rows = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-Diagnostics-Performance/Operational'; Id = 101; StartTime = $Ctx.Since } -MaxEvents 300 -ErrorAction Stop | ForEach-Object {
+            $d = @(([xml]$_.ToXml()).Event.EventData.Data)
+            $n = @($d | Where-Object { $_.Name -eq 'Name' } | ForEach-Object { [string]$_.'#text' }) | Select-Object -First 1
+            $t = @($d | Where-Object { $_.Name -eq 'DegradationTime' } | ForEach-Object { [long]$_.'#text' }) | Select-Object -First 1
+            if ($n -and $t) { [pscustomobject]@{ Name = $n; Ms = $t } } })
+        return [pscustomobject]@{ Rows = $rows }
+    } catch { if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { return [pscustomobject]@{ Rows = @() } }; return $null }
+}
+
+function Read-ScanRecovery ($Ctx) {
+    $re = $null
+    try {
+        $t = (& reagentc.exe /info 2>$null) | Out-String
+        if ($t.Trim()) { $re = ($t -match '(?i)harddisk\d+\\partition\d+') }
+    } catch { $re = $null }
+    $count = $null
+    $newest = $null
+    try {
+        $sc = @(Get-CimInstance Win32_ShadowCopy -ErrorAction Stop)
+        $count = $sc.Count
+        if ($sc.Count) { $newest = [int]((Get-Date) - [datetime](($sc | Sort-Object InstallDate -Descending | Select-Object -First 1).InstallDate)).TotalDays }
+    } catch { $count = $null }
+    if ($null -eq $re -and $null -eq $count) { return $null }
+    return [pscustomobject]@{ WinRe = $re; RestorePoints = $count; NewestDays = $newest }
+}
+
+function Read-ScanProcesses ($Ctx) {
+    try { $procs = @(Get-Process -ErrorAction Stop) } catch { return $null }
+    $mem = @($procs | Sort-Object WorkingSet64 -Descending | Select-Object -First 5 | ForEach-Object { [pscustomobject]@{ Name = [string]$_.ProcessName; MB = [int]($_.WorkingSet64 / 1MB) } })
+    $cpu = @($procs | Where-Object { $_.CPU } | Sort-Object CPU -Descending | Select-Object -First 5 | ForEach-Object { [pscustomobject]@{ Name = [string]$_.ProcessName; Seconds = [int]$_.CPU } })
+    $risky = @($procs | Where-Object { $_.Path -and (Test-ScanRiskyPath ([string]$_.Path)) } | ForEach-Object { [string]$_.ProcessName } | Select-Object -Unique)
+    $listen = @()
+    try {
+        $byId = @{}
+        foreach ($p in $procs) { $byId[[int]$p.Id] = [string]$p.ProcessName }
+        $conns = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object { $_.LocalAddress -notin '127.0.0.1', '::1' })
+        $listen = @($conns | Group-Object OwningProcess | ForEach-Object {
+            [pscustomobject]@{ Name = $(if ($byId.ContainsKey([int]$_.Name)) { $byId[[int]$_.Name] } else { 'pid ' + $_.Name }); Ports = @($_.Group | ForEach-Object { [int]$_.LocalPort } | Sort-Object -Unique | Select-Object -First 8) } })
+    } catch { $listen = @() }
+    return [pscustomobject]@{ TopMem = $mem; TopCpu = $cpu; Risky = $risky; Listeners = $listen }
+}
+
+function Read-ScanPower ($Ctx) {
+    try {
+        $t = (& powercfg.exe /getactivescheme 2>$null) | Out-String
+        $plan = 'Other'
+        if ($t -match '381b4222-f694-41f0-9685-ff5bb260df2e') { $plan = 'Balanced' }
+        elseif ($t -match '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c') { $plan = 'HighPerformance' }
+        elseif ($t -match 'a1841308-3541-4fab-bc81-f71556f20b4a') { $plan = 'PowerSaver' }
+        elseif (!$t.Trim()) { return $null }
+        return [pscustomobject]@{ Plan = $plan; HasBattery = [bool](@(Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue).Count) }
+    } catch { return $null }
+}
+
+function Read-ScanCerts ($Ctx) {
+    try {
+        $n = 0
+        foreach ($store in 'Cert:\LocalMachine\My', 'Cert:\CurrentUser\My') {
+            $n += @(Get-ChildItem -LiteralPath $store -ErrorAction Stop | Where-Object { $_.NotAfter -lt (Get-Date) }).Count
+        }
+        return [pscustomobject]@{ Expired = $n }
+    } catch { return $null }
+}
+
 function Test-ScanDnsServer ([string]$Server) {
     try { $null = Resolve-DnsName -Name $script:ProbeHost -Server $Server -DnsOnly -QuickTimeout -ErrorAction Stop; return $true } catch { return $false }
 }
@@ -669,6 +878,128 @@ function Get-ScanAgeFindings ($Raw, $Ctx) {
     return $out.ToArray()
 }
 
+$script:UpdateCodes = @{
+    '0x80073712' = 'the component store is damaged: run DISM /Online /Cleanup-Image /RestoreHealth, then sfc /scannow'
+    '0x800f0922' = 'not enough room on the system or recovery partition, or a .NET / network problem: free space, retry'
+    '0x80070005' = 'access denied: a security program or permissions block the update'
+    '0x80070070' = 'the disk is full: free at least 20 GB'
+    '0x800f081f' = 'source files missing: run DISM /Online /Cleanup-Image /RestoreHealth'
+    '0x8024402c' = 'the update server cannot be reached: check network, proxy and DNS'
+    '0x80072ee2' = 'the update server timed out: check network, proxy and DNS'
+    '0x80072efe' = 'the connection to the update server broke off: check network and proxy'
+    '0x80070057' = 'wrong parameter, often a damaged update cache: stop wuauserv and empty C:\Windows\SoftwareDistribution'
+    '0x8007000d' = 'damaged update data: empty C:\Windows\SoftwareDistribution and retry'
+}
+
+function Get-ScanNetQualityFindings ($Raw, $Ctx) {
+    $out = [Collections.Generic.List[object]]::new()
+    $loss = { param($m) if ($m.Sent -gt 0) { [int][math]::Round(100 * $m.Lost / $m.Sent) } else { 0 } }
+    $g = $Raw.Gateway
+    $i = $Raw.Internet
+    $gl = & $loss $g
+    $il = & $loss $i
+    if ($gl -ge 10) { $out.Add((New-ScanFinding 'Net quality' 'PROBLEM' ('{0}% of the pings to the router were lost: the link inside your home is bad.' -f $gl) @('Wi-Fi: move closer, change the channel, or use a cable. Check the cable and the router port.'))) }
+    elseif ($gl -ge 2) { $out.Add((New-ScanFinding 'Net quality' 'HINT' ('{0}% of the pings to the router were lost.' -f $gl) @('Often a weak Wi-Fi signal or interference; try a cable to compare.'))) }
+    if ($il -ge 10 -and $gl -lt 2) { $out.Add((New-ScanFinding 'Net quality' 'PROBLEM' ('{0}% of the pings to the internet were lost, but the router answers: the fault is behind the router.' -f $il) @('Restart router and modem; if it stays, report it to the provider with this log.'))) }
+    elseif ($il -ge 2 -and $gl -lt 2) { $out.Add((New-ScanFinding 'Net quality' 'HINT' ('{0}% of the pings to the internet were lost while the router answers.' -f $il) @('A line or provider problem; measure again at another time of day.'))) }
+    if ($null -ne $g.AvgMs -and $g.AvgMs -gt 20) { $out.Add((New-ScanFinding 'Net quality' 'HINT' ('The router answers slowly ({0} ms average, a LAN should stay below 5 ms).' -f $g.AvgMs) @('Weak Wi-Fi or a busy line: try a cable.'))) }
+    if ($null -ne $i.AvgMs -and $i.AvgMs -gt 100) { $out.Add((New-ScanFinding 'Net quality' 'HINT' ('The internet answers slowly ({0} ms average).' -f $i.AvgMs) @('Check whether something uploads or downloads heavily; measure again later.'))) }
+    $slow = @($Raw.Dns | Where-Object { $null -ne $_.Ms -and $_.Ms -gt 300 })
+    if ($slow.Count) { $out.Add((New-ScanFinding 'Net quality' 'HINT' ('{0} DNS server(s) need over 300 ms to answer.' -f $slow.Count) @('Slow name lookups make every page feel slow: try another DNS server.'))) }
+    return $out.ToArray()
+}
+
+function Get-ScanRouterFindings ($Raw, $Ctx) {
+    $out = [Collections.Generic.List[object]]::new()
+    if ($Raw.Status -and $Raw.Status -ne 'Connected') { $out.Add((New-ScanFinding 'Router' 'PROBLEM' ('The router reports its internet link as "{0}".' -f $Raw.Status) @('The fault is at the router or the provider: restart modem and router, look at the router status page.'))) }
+    if ($Raw.LastError -and $Raw.LastError -notin 'ERROR_NONE', 'None') { $out.Add((New-ScanFinding 'Router' 'HINT' ('The router logged a connection error: {0}.' -f $Raw.LastError) @('Search the router event log for the same time.'))) }
+    if ($Raw.Status -eq 'Connected' -and $null -ne $Raw.UptimeSeconds -and $Raw.UptimeSeconds -lt 7200) { $out.Add((New-ScanFinding 'Router' 'HINT' ('The router connected to the internet only {0} ago: it reconnected recently (restart, forced disconnect or provider).' -f (Format-ScanDuration ([int]$Raw.UptimeSeconds))) @('If it happens daily, switch off the forced reconnect in the router; if it happens often, ask the provider.'))) }
+    return $out.ToArray()
+}
+
+function Get-ScanRouterDetails ($Raw, $Ctx) {
+    $up = if ($null -ne $Raw.UptimeSeconds) { 'online for {0}' -f (Format-ScanDuration ([int]$Raw.UptimeSeconds)) } else { 'online time unknown' }
+    return @('Internet link of the router: {0}, {1}.' -f $Raw.Status, $up)
+}
+
+function Get-ScanPersistenceFindings ($Raw, $Ctx) {
+    $out = [Collections.Generic.List[object]]::new()
+    $rt = @($Raw.Tasks | Where-Object { $_.Exists -and $_.Risky })
+    $rs = @($Raw.Services | Where-Object Risky)
+    if ($rt.Count) { $out.Add((New-ScanFinding 'Persistence' 'PROBLEM' ('{0} scheduled task(s) start a program from Temp, Downloads or Public: {1}.' -f $rt.Count, (@($rt | Select-Object -First 6 | ForEach-Object { $_.Name }) -join ', ')) @('Check the file and delete the task if you do not know it (Task Scheduler).'))) }
+    if ($rs.Count) { $out.Add((New-ScanFinding 'Persistence' 'PROBLEM' ('{0} service(s) run a program from Temp, Downloads or Public: {1}.' -f $rs.Count, (@($rs | Select-Object -First 6 | ForEach-Object { $_.Name }) -join ', ')) @('Check the file; remove the service if it is not yours (sc delete <name>).'))) }
+    if ($Raw.WmiConsumers -gt 0) { $out.Add((New-ScanFinding 'Persistence' 'PROBLEM' ('{0} WMI event consumer(s) run commands or scripts (a hiding place for malware).' -f $Raw.WmiConsumers) @('Unless a management tool of yours set them, remove them and scan the PC.'))) }
+    $unq = @($Raw.Services | Where-Object Unquoted)
+    if ($unq.Count) { $out.Add((New-ScanFinding 'Persistence' 'HINT' ('{0} service(s) have an unquoted path with a space: {1}.' -f $unq.Count, (@($unq | Select-Object -First 6 | ForEach-Object { $_.Name }) -join ', ')) @('Quote the path in the service registry key (ImagePath), so Windows cannot start a planted program.'))) }
+    $gone = @($Raw.Tasks | Where-Object { !$_.Exists })
+    if ($gone.Count) { $out.Add((New-ScanFinding 'Persistence' 'HINT' ('{0} scheduled task(s) point to a program that no longer exists: {1}.' -f $gone.Count, (@($gone | Select-Object -First 6 | ForEach-Object { $_.Name }) -join ', ')) @('Leftovers of uninstalled programs: delete the tasks.'))) }
+    return $out.ToArray()
+}
+
+function Get-ScanUpdateFailureFindings ($Raw, $Ctx) {
+    $out = [Collections.Generic.List[object]]::new()
+    $f = @($Raw.Failures)
+    if ($f.Count) {
+        $top = @($f | Group-Object Code | Sort-Object Count -Descending | Select-Object -First 3)
+        $acts = @($top | Where-Object { $_.Name -and $script:UpdateCodes.ContainsKey($_.Name) } | ForEach-Object { '{0}: {1}' -f $_.Name, $script:UpdateCodes[$_.Name] })
+        $codes = (@($top | ForEach-Object { '{0} ({1})' -f $(if ($_.Name) { $_.Name } else { 'no code' }), $_.Count })) -join ', '
+        $out.Add((New-ScanFinding 'Update failures' $(if ($f.Count -ge 3) { 'PROBLEM' } else { 'HINT' }) ('{0} Windows update installation(s) or download(s) failed in {1} days: {2}.' -f $f.Count, $Ctx.Days, $codes) $(if ($acts.Count) { $acts } else { @('Look up the error code at Microsoft; UpdateWatch shows more.') })))
+    }
+    if ($Raw.Blocked) { $out.Add((New-ScanFinding 'Update failures' 'PROBLEM' 'A policy blocks Windows Update (no access or no automatic updates).' @('Remove the policy under HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate if it was not set on purpose.')) ) }
+    if ($Raw.Wsus) { $out.Add((New-ScanFinding 'Update failures' 'HINT' 'Updates come from an own WSUS server (policy), not from Microsoft.' @('If that server is gone, remove the WUServer policy.'))) }
+    if ($null -ne $Raw.PausedDays) { $out.Add((New-ScanFinding 'Update failures' 'HINT' ('Windows Update is paused for {0} more day(s).' -f $Raw.PausedDays) @('Resume it in Settings > Windows Update.'))) }
+    if ($null -ne $Raw.SystemFreeGB -and $Raw.SystemFreeGB -lt 10) { $out.Add((New-ScanFinding 'Update failures' 'HINT' ('Only {0} GB free on the system drive: feature updates need about 20 GB.' -f $Raw.SystemFreeGB) @('Free space first.'))) }
+    return $out.ToArray()
+}
+
+function Get-ScanHardeningFindings ($Raw, $Ctx) {
+    $out = [Collections.Generic.List[object]]::new()
+    if ($Raw.FailedLogons -ge 100) { $out.Add((New-ScanFinding 'Hardening' 'PROBLEM' ('{0} failed sign-ins in {1} days (someone is guessing passwords).' -f $Raw.FailedLogons, $Ctx.Days) @('Switch off Remote Desktop and file sharing to the internet; use long passwords; check the router for open ports.'))) }
+    elseif ($Raw.FailedLogons -ge 20) { $out.Add((New-ScanFinding 'Hardening' 'HINT' ('{0} failed sign-ins in {1} days.' -f $Raw.FailedLogons, $Ctx.Days) @('Look at the Security log (event 4625) for the source and time.'))) }
+    if ($Raw.Admins -gt 2) { $out.Add((New-ScanFinding 'Hardening' 'HINT' ('{0} accounts are administrators.' -f $Raw.Admins) @('Keep only the accounts that need it; use a standard account for daily work.'))) }
+    if ($Raw.Tamper -eq $false) { $out.Add((New-ScanFinding 'Hardening' 'HINT' 'Defender tamper protection is off.' @('Switch it on in Windows Security > Virus protection settings.'))) }
+    if ($Raw.PsV2 -eq $true) { $out.Add((New-ScanFinding 'Hardening' 'HINT' 'The outdated PowerShell 2.0 is still enabled.' @('Disable it in Windows Features (it bypasses modern logging).'))) }
+    return $out.ToArray()
+}
+
+function Get-ScanBootSlowFindings ($Raw, $Ctx) {
+    $slow = @(@($Raw.Rows) | Group-Object Name | ForEach-Object { [pscustomobject]@{ Name = $_.Name; Count = $_.Count; Sec = [int](($_.Group | Measure-Object Ms -Average).Average / 1000) } } | Where-Object { $_.Count -ge 2 -and $_.Sec -ge 10 } | Sort-Object Sec -Descending)
+    if (!$slow.Count) { return @() }
+    $names = (@($slow | Select-Object -First 5 | ForEach-Object { '{0} (+{1} s)' -f $_.Name, $_.Sec })) -join ', '
+    return @(New-ScanFinding 'Boot' 'HINT' ('Programs that slow the boot by 10 s or more, repeatedly: {0}.' -f $names) @('Switch them off in Task Manager > Start-up or delay them.'))
+}
+
+function Get-ScanRecoveryFindings ($Raw, $Ctx) {
+    $out = [Collections.Generic.List[object]]::new()
+    if ($Raw.WinRe -eq $false) { $out.Add((New-ScanFinding 'Recovery' 'HINT' 'The Windows recovery environment is off: "Reset this PC" and startup repair will not work.' @('Run reagentc /enable in an administrator window.'))) }
+    if ($null -ne $Raw.RestorePoints -and $Raw.RestorePoints -eq 0) { $out.Add((New-ScanFinding 'Recovery' 'HINT' 'No restore point exists (system protection is off or never ran).' @('Switch on system protection for C: (System Protection settings) and create a restore point.'))) }
+    elseif ($null -ne $Raw.NewestDays -and $Raw.NewestDays -ge 60) { $out.Add((New-ScanFinding 'Recovery' 'HINT' ('The newest restore point is {0} days old.' -f $Raw.NewestDays) @('Create a fresh restore point before bigger changes.'))) }
+    return $out.ToArray()
+}
+
+function Get-ScanProcessFindings ($Raw, $Ctx) {
+    if (@($Raw.Risky).Count) { return @(New-ScanFinding 'Processes' 'PROBLEM' ('{0} running program(s) were started from Temp, Downloads or Public: {1}.' -f @($Raw.Risky).Count, (@($Raw.Risky | Select-Object -First 6) -join ', ')) @('Check what they are (Task Manager > open file location); installers may run there for a moment, other programs should not.')) }
+    return @()
+}
+
+function Get-ScanProcessDetails ($Raw, $Ctx) {
+    $L = [Collections.Generic.List[string]]::new()
+    $L.Add('Largest RAM users: ' + ((@($Raw.TopMem | ForEach-Object { '{0} ({1} MB)' -f $_.Name, $_.MB })) -join ', '))
+    $L.Add('Most CPU time since start: ' + ((@($Raw.TopCpu | ForEach-Object { '{0} ({1} s)' -f $_.Name, $_.Seconds })) -join ', '))
+    foreach ($lst in @($Raw.Listeners | Sort-Object Name | Select-Object -First 12)) { $L.Add(('Listening on the network: {0} (port {1})' -f $lst.Name, (@($lst.Ports) -join ', '))) }
+    return $L.ToArray()
+}
+
+function Get-ScanPowerFindings ($Raw, $Ctx) {
+    if ($Raw.Plan -eq 'PowerSaver' -and !$Raw.HasBattery) { return @(New-ScanFinding 'Power' 'HINT' 'The power plan is "Power saver" on a PC without a battery: the processor is held back.' @('Switch to "Balanced" (powercfg /setactive SCHEME_BALANCED).')) }
+    return @()
+}
+
+function Get-ScanCertFindings ($Raw, $Ctx) {
+    if ($Raw.Expired -gt 0) { return @(New-ScanFinding 'Certificates' 'HINT' ('{0} expired certificate(s) in the personal and computer stores.' -f $Raw.Expired) @('Remove the ones you no longer use (certmgr.msc, certlm.msc); an expired one can break VPN, Wi-Fi or mail login.')) }
+    return @()
+}
+
 function Get-ScanNetSetupFindings ($Raw, $Ctx) {
     $out = [Collections.Generic.List[object]]::new()
     $adapters = @($Raw.Adapters)
@@ -751,8 +1082,18 @@ function Get-ScanModules ($Ctx) {
         @{ Name = 'Autostart entries';    Reader = 'Read-ScanAutostart'; Analyser = 'Get-ScanAutostartFindings' }
         @{ Name = 'Age and support';      Reader = 'Read-ScanAge';       Analyser = 'Get-ScanAgeFindings' }
         @{ Name = 'File system';          Reader = 'Read-ScanFileSystem'; Analyser = 'Get-ScanFileSystemFindings' }
+        @{ Name = 'Update failures';      Reader = 'Read-ScanUpdateFailures'; Analyser = 'Get-ScanUpdateFailureFindings' }
+        @{ Name = 'Persistence';          Reader = 'Read-ScanPersistence'; Analyser = 'Get-ScanPersistenceFindings' }
+        @{ Name = 'Hardening';            Reader = 'Read-ScanHardening'; Analyser = 'Get-ScanHardeningFindings' }
+        @{ Name = 'Boot slowdowns';       Reader = 'Read-ScanBootSlow';  Analyser = 'Get-ScanBootSlowFindings' }
+        @{ Name = 'Recovery';             Reader = 'Read-ScanRecovery';  Analyser = 'Get-ScanRecoveryFindings' }
+        @{ Name = 'Processes and ports';  Reader = 'Read-ScanProcesses'; Analyser = 'Get-ScanProcessFindings'; Details = 'Get-ScanProcessDetails' }
+        @{ Name = 'Power plan';           Reader = 'Read-ScanPower';     Analyser = 'Get-ScanPowerFindings' }
+        @{ Name = 'Certificates';         Reader = 'Read-ScanCerts';     Analyser = 'Get-ScanCertFindings' }
     )
-    if (!$Ctx.NoNetwork) { $m += @{ Name = 'Network setup'; Reader = 'Read-ScanNetSetup'; Analyser = 'Get-ScanNetSetupFindings' }
+    if (!$Ctx.NoNetwork) { $m += @{ Name = 'Router (UPnP)'; Reader = 'Read-ScanRouter'; Analyser = 'Get-ScanRouterFindings'; Details = 'Get-ScanRouterDetails' }
+                           if (!$Ctx.Quick) { $m += @{ Name = 'Network quality'; Reader = 'Read-ScanNetQuality'; Analyser = 'Get-ScanNetQualityFindings' } }
+                           $m += @{ Name = 'Network setup'; Reader = 'Read-ScanNetSetup'; Analyser = 'Get-ScanNetSetupFindings' }
                            $m += @{ Name = 'Network'; Reader = 'Read-ScanNetwork'; Analyser = 'Get-ScanNetworkFindings'; Details = 'Get-ScanNetworkDetails' } }
     $m += @{ Name = $(if ($Ctx.Quick) { 'System integrity (quick)' } else { 'System integrity (slow)' }); Reader = 'Read-ScanIntegrity'; Analyser = 'Get-ScanIntegrityFindings' }
     return $m
