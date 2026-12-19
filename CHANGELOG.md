@@ -6,6 +6,10 @@ a script's version is `$script:Version` at the top of the script, the module's v
 
 ## PowerShell-Library
 
+### 2.4.2 - 2026-12-19
+
+- DeepScan 1.0.2: a PC without a battery lists Battery as "Not applicable on this PC" instead of "Not checked".
+
 ### 2.4.1 - 2026-12-19
 
 - DeepScan 1.0.1: the integrity scan no longer hangs for minutes at its end. CBS.log (often hundreds of MB) is now read as a stream from where SFC started instead of with Get-Content; progress lines tell which step runs.
@@ -79,6 +83,10 @@ a script's version is `$script:Version` at the top of the script, the module's v
   tests, version inventory and SHA-256 checksums.
 
 ## DeepScan
+
+### 1.0.2 - 2026-12-19
+
+- Fix: a module that does not apply to the PC (no battery in a desktop) is shown as "Not applicable on this PC", not under "Not checked".
 
 ### 1.0.1 - 2026-12-19
 

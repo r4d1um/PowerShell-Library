@@ -101,6 +101,15 @@ Describe 'DeepScan runner' {
         $r.NotChecked | Should -Be @('A', 'B')
         $r.Findings.Count | Should -Be 1
     }
+    It 'a module that does not apply (no battery) is neither a finding nor Not checked' {
+        Mock Get-ScanModules { @(@{ Name = 'Battery'; Reader = 'Read-ScanBattery'; Analyser = 'Get-ScanBatteryFindings' }) }
+        Mock Read-ScanBattery { [pscustomobject]@{ NotApplicable = $true } }
+        $r = Invoke-ScanModules $Ctx
+        $r.NotChecked.Count | Should -Be 0
+        $r.Findings.Count | Should -Be 0
+        $r.NotApplicable | Should -Be @('Battery')
+        (@(Get-ScanReportLines $r 'HEALTHY' 14 $true $true) | ForEach-Object { $_.Text }) -join "`n" | Should -Match 'Not applicable on this PC: Battery'
+    }
     It 'builds a plan for every category and drops the network module with -NoNetwork' {
         $names = @(Get-ScanModules $Ctx | ForEach-Object { $_.Name })
         $names | Should -Not -Contain 'Network'
