@@ -55,7 +55,7 @@ param(
     [ValidateRange(1,90)][int]$Days = 14,
     [string]$ReportDir, [switch]$Quick, [switch]$NoNetwork, [switch]$Json, [switch]$PreflightOnly, [switch]$NoRollback, [switch]$NoOpen
 )
-$script:Version = '1.0.1'
+$script:Version = '1.0.2'
 Import-Module (Join-Path $PSScriptRoot '../../modules/PCWatch.Core/PCWatch.Core.psd1') -ErrorAction Stop
 
 [Flags()] enum ScanState {
@@ -226,7 +226,7 @@ function Read-ScanSecurity ($Ctx) {
 
 function Read-ScanBattery ($Ctx) {
     try {
-        if (!@(Get-CimInstance Win32_Battery -ErrorAction Stop).Count) { return $null }
+        if (!@(Get-CimInstance Win32_Battery -ErrorAction Stop).Count) { return [pscustomobject]@{ NotApplicable = $true } }
         $design = (Get-CimInstance -Namespace root\wmi -ClassName BatteryStaticData -ErrorAction Stop | Select-Object -First 1).DesignedCapacity
         $full = (Get-CimInstance -Namespace root\wmi -ClassName BatteryFullChargedCapacity -ErrorAction Stop | Select-Object -First 1).FullChargedCapacity
         if (!$design -or !$full) { return $null }
@@ -395,6 +395,7 @@ function Invoke-ScanModules ($Ctx, [scriptblock]$Progress = {}) {
     # Every module is isolated: one that throws or cannot read its data lands in NotChecked.
     $findings = [Collections.Generic.List[object]]::new()
     $notChecked = [Collections.Generic.List[string]]::new()
+    $notApplicable = [Collections.Generic.List[string]]::new()
     $modules = @(Get-ScanModules $Ctx)
     $i = 0
     foreach ($m in $modules) {
@@ -403,10 +404,11 @@ function Invoke-ScanModules ($Ctx, [scriptblock]$Progress = {}) {
         try {
             $raw = & $m.Reader $Ctx
             if ($null -eq $raw) { $notChecked.Add($m.Name); continue }
+            if ($raw.PSObject.Properties['NotApplicable']) { $notApplicable.Add($m.Name); continue }   # e.g. no battery in a desktop
             foreach ($f in @(& $m.Analyser $raw $Ctx)) { $findings.Add($f) }
         } catch { $notChecked.Add($m.Name) }
     }
-    return [pscustomobject]@{ Findings = $findings.ToArray(); NotChecked = $notChecked.ToArray(); Modules = $modules.Count }
+    return [pscustomobject]@{ Findings = $findings.ToArray(); NotChecked = $notChecked.ToArray(); NotApplicable = $notApplicable.ToArray(); Modules = $modules.Count }
 }
 
 function Get-ScanVerdict ($Findings) {
@@ -444,6 +446,7 @@ function Get-ScanReportLines ($Result, $Verdict, [int]$Days, [bool]$Quick, [bool
         foreach ($n in $Result.NotChecked) { & $add ('  - {0}' -f $n) }
         if (!$Admin) { & $add '  Use Start-DeepScan.cmd: it asks for administrator rights and gives the full picture.' }
     }
+    if (@($Result.NotApplicable).Count) { & $add ''; & $add ('Not applicable on this PC: {0}' -f (@($Result.NotApplicable) -join ', ')) 'DarkGray' }
     return $L.ToArray()
 }
 
@@ -491,7 +494,7 @@ function Invoke-DeepScan {
     if ($Json) {
         [ordered]@{ Version = $script:Version; PreflightOnly = [bool]$only; ExitCode = $exit; Mask = [long]$ctx2.State; Verdict = $verdict
             Findings = $(if ($result) { @($result.Findings | ForEach-Object { [ordered]@{ Category = $_.Category; Level = $_.Level; Title = $_.Title; Actions = $_.Actions } }) } else { @() })
-            NotChecked = $(if ($result) { @($result.NotChecked) } else { @() }); Log = $logPath } | ConvertTo-Json -Depth 6
+            NotChecked = $(if ($result) { @($result.NotChecked) } else { @() }); NotApplicable = $(if ($result) { @($result.NotApplicable) } else { @() }); Log = $logPath } | ConvertTo-Json -Depth 6
     }
     elseif ($state.Done) {
         Write-Host ''
