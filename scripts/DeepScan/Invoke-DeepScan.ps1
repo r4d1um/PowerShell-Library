@@ -55,7 +55,7 @@ param(
     [ValidateRange(1,90)][int]$Days = 14,
     [string]$ReportDir, [switch]$Quick, [switch]$NoNetwork, [switch]$Json, [switch]$PreflightOnly, [switch]$NoRollback, [switch]$NoOpen
 )
-$script:Version = '1.0.0'
+$script:Version = '1.0.1'
 Import-Module (Join-Path $PSScriptRoot '../../modules/PCWatch.Core/PCWatch.Core.psd1') -ErrorAction Stop
 
 [Flags()] enum ScanState {
@@ -112,10 +112,41 @@ function Read-ScanDisks ($Ctx) {
     } catch { return $null }
 }
 
+function Get-ScanFileLength ([string]$Path) {
+    if (Test-Path -LiteralPath $Path) { return [long](Get-Item -LiteralPath $Path).Length }
+    return [long]0
+}
+
+function Read-ScanFileFrom ([string]$Path, [long]$Offset) {
+    # Only what was appended since $Offset, read as a stream: CBS.log can be hundreds of MB and
+    # Get-Content would take many minutes. After a log rotation (file shorter than before) the
+    # whole new file is read. $null when it cannot be read.
+    if (!(Test-Path -LiteralPath $Path)) { return $null }
+    try {
+        $fs = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite')
+        try {
+            if ($fs.Length -lt $Offset) { $Offset = 0 }
+            $null = $fs.Seek($Offset, 'Begin')
+            $sr = [IO.StreamReader]::new($fs)
+            return $sr.ReadToEnd()
+        } finally { $fs.Dispose() }
+    } catch { return $null }
+}
+
+function Get-ScanSfcViolations ($Text) {
+    # Damaged files SFC could not or did not verify, counted from the new CBS.log text. $null
+    # when there is no text. The CBS log is never translated.
+    if ($null -eq $Text) { return $null }
+    return @([regex]::Matches([string]$Text, '(?m)\[SR\].*(Cannot repair member file|do not match)')).Count
+}
+
+function Write-ScanNote ([string]$Text) { if (!$script:ScanQuiet) { Write-Host $Text -ForegroundColor DarkGray } }
+
 function Read-ScanIntegrity ($Ctx) {
     # Needs an administrator window. Image health from DISM, system files from SFC (verify
     # only) with the result read from the CBS log, which is never translated.
     if (!(Test-PCWatchAdmin)) { return $null }
+    Write-ScanNote ('    DISM check ({0}) ...' -f $(if ($Ctx.Quick) { 'quick' } else { 'a few minutes' }))
     try {
         $health = if ($Ctx.Quick) { [string](Repair-WindowsImage -Online -CheckHealth -ErrorAction Stop).ImageHealthState }
                   else { [string](Repair-WindowsImage -Online -ScanHealth -ErrorAction Stop).ImageHealthState }
@@ -123,12 +154,10 @@ function Read-ScanIntegrity ($Ctx) {
     $sfc = $null
     if (!$Ctx.Quick) {
         $cbs = Join-Path $env:SystemRoot 'Logs\CBS\CBS.log'
-        $before = if (Test-Path -LiteralPath $cbs) { @(Get-Content -LiteralPath $cbs -ErrorAction SilentlyContinue).Count } else { 0 }
+        Write-ScanNote '    SFC verify (5 to 20 minutes, no progress shown) ...'
+        $before = Get-ScanFileLength $cbs
         & sfc.exe /verifyonly | Out-Null
-        if (Test-Path -LiteralPath $cbs) {
-            $new = @(Get-Content -LiteralPath $cbs -ErrorAction SilentlyContinue | Select-Object -Skip $before)
-            $sfc = @($new | Where-Object { $_ -match '\[SR\].*(Cannot repair member file|do not match)' }).Count
-        }
+        $sfc = Get-ScanSfcViolations (Read-ScanFileFrom $cbs $before)
     }
     if ($null -eq $health -and $null -eq $sfc) { return $null }
     return [pscustomobject]@{ ImageHealth = $health; SfcViolations = $sfc }
@@ -420,6 +449,7 @@ function Get-ScanReportLines ($Result, $Verdict, [int]$Days, [bool]$Quick, [bool
 
 function Invoke-DeepScan {
     param($Days, $ReportDir, $Json, $PreflightOnly, $NoOpen = $false, $Quick = $false, $NoNetwork = $false)
+    $script:ScanQuiet = [bool]$Json
     $windows = Test-PCWatchWindows
     $state = @{ Done = $false }
     $checks = @(
