@@ -59,7 +59,7 @@ VERSION tracks the bundle independently of individual components.
 MANIFEST.json in the ZIP lists versions and SHA-256 digests of the payload.
 For a local build run `python tools/release.py` from a Git checkout with
 Python 3.10+ and Git. Output goes to dist. See AGENTS.md for bump rules.
-Pull requests build a preview. After Windows and Linux tests pass, pushes
+Pull requests build a preview. After the Windows tests pass, pushes
 to main with a new VERSION publish the ZIP and checksum as a GitHub Release.
 
 ## Tests and CI
@@ -69,7 +69,7 @@ every push and pull request that touches a script:
 
 - **Static checks:** ASCII-only sources, valid module manifests and **PSScriptAnalyzer** with [`PSScriptAnalyzerSettings.psd1`](PSScriptAnalyzerSettings.psd1)
   (every excluded rule is explained there),
-- **Pester 5** on Windows PowerShell 5.1 (Windows) and PowerShell 7 (Linux).
+- **Pester 5** on Windows PowerShell 5.1. Static checks and Pester run as two parallel jobs.
 
 ### Test tools are pinned and cached
 
@@ -77,7 +77,7 @@ The tool versions are pinned in [`tools/test-tools.psd1`](tools/test-tools.psd1)
 [`tools/Install-TestTools.ps1`](tools/Install-TestTools.ps1) saves exactly those versions
 into `.tools/Modules` (git-ignored) and only downloads what is missing there. CI caches
 `.tools` with the hash of the pin file as key, so the modules are downloaded once per OS
-and then restored from the cache; installing them on every run took over 3 minutes on
+and then restored from the cache (3 seconds); installing them on every run took over 3 minutes on
 Windows PowerShell 5.1. To update a tool, change its version in the pin file - the next run
 fills a new cache.
 
