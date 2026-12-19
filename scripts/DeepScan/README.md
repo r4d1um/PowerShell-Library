@@ -39,6 +39,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 | Updates | last installed update, pending restart, disabled update service |
 | Security | Defender real-time protection and signatures, firewall, UAC, SMBv1, Secure Boot, activation |
 | Battery | wear of the battery (laptops) |
+| Net setup | per adapter: connection, self-assigned 169.254 address, DHCP on/off, expired lease, default gateway, DNS servers (none, dead, set by hand), weak Wi-Fi signal, DHCP client warnings and errors |
 | Network | the [NetDoctor](../NetDoctor/) analysis (outages with causes, DNS, live test) |
 
 Findings are PROBLEM (act now) or HINT (look at it). A module that cannot run (no

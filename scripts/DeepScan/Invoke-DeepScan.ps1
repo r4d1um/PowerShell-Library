@@ -18,6 +18,8 @@
       Updates    last installed update, pending restart, update service
       Security   Defender, firewall, UAC, SMBv1, Secure Boot, activation
       Battery    wear of the battery (laptops)
+      Net setup  per adapter: connection, self-assigned (169.254) address, DHCP, lease, gateway, DNS
+                 servers (set by hand, answering), Wi-Fi signal, DHCP client errors
       Network    the NetDoctor analysis (outages, DNS, live test)
 
     Nothing is changed. A module that cannot run (no administrator rights, log switched off,
@@ -55,7 +57,7 @@ param(
     [ValidateRange(1,90)][int]$Days = 14,
     [string]$ReportDir, [switch]$Quick, [switch]$NoNetwork, [switch]$Json, [switch]$PreflightOnly, [switch]$NoRollback, [switch]$NoOpen
 )
-$script:Version = '1.0.2'
+$script:Version = '1.1.0'
 Import-Module (Join-Path $PSScriptRoot '../../modules/PCWatch.Core/PCWatch.Core.psd1') -ErrorAction Stop
 
 [Flags()] enum ScanState {
@@ -63,6 +65,8 @@ Import-Module (Join-Path $PSScriptRoot '../../modules/PCWatch.Core/PCWatch.Core.
     Windows = 1
     Scanned = 2
 }
+
+$script:ProbeHost = 'dns.msftncsi.com'
 
 # === Findings ===============================================================
 
@@ -234,6 +238,59 @@ function Read-ScanBattery ($Ctx) {
     } catch { return $null }
 }
 
+function Test-ScanDnsServer ([string]$Server) {
+    try { $null = Resolve-DnsName -Name $script:ProbeHost -Server $Server -DnsOnly -QuickTimeout -ErrorAction Stop; return $true } catch { return $false }
+}
+
+function Get-ScanWifiSignal {
+    # Signal quality in percent of the connected Wi-Fi, from "netsh wlan show interfaces". The
+    # labels depend on the Windows language, the "NN%" value does not. $null without Wi-Fi.
+    try {
+        $line = @((& netsh.exe wlan show interfaces 2>$null) | Where-Object { $_ -match '^\s*\S.*:\s*\d{1,3}\s*%\s*$' } | Select-Object -First 1)
+        if ($line.Count -and $line[0] -match '(\d{1,3})\s*%') { return [int]$Matches[1] }
+    } catch { return $null }
+    return $null
+}
+
+function Read-ScanNetSetup ($Ctx) {
+    # Addresses are only judged (self-assigned or not), never kept.
+    try {
+        $nics = @(Get-NetAdapter -Physical -ErrorAction Stop)
+        $cfgs = @(Get-CimInstance Win32_NetworkAdapterConfiguration -ErrorAction Stop)
+    } catch { return $null }
+    $signal = $null
+    $adapters = @(foreach ($a in $nics) {
+        $c = @($cfgs | Where-Object { $_.SettingID -eq [string]$a.InterfaceGuid }) | Select-Object -First 1
+        $kind = if ([string]$a.PhysicalMediaType -like '*802.11*') { 'Wi-Fi' } elseif ([string]$a.PhysicalMediaType -like '*802.3*') { 'Ethernet' } else { 'Other' }
+        $ips = @(if ($c) { @($c.IPAddress) | Where-Object { $_ -match '^\d+\.\d+\.\d+\.\d+$' } })
+        $dns = @(if ($c -and $c.DNSServerSearchOrder) { @($c.DNSServerSearchOrder) })
+        $static = $false
+        $reg = Get-ItemProperty -LiteralPath ('HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\' + $a.InterfaceGuid) -ErrorAction SilentlyContinue
+        if ($reg -and $reg.PSObject.Properties['NameServer'] -and $reg.NameServer) { $static = $true }
+        $up = ([string]$a.Status -eq 'Up')
+        $answering = 0
+        if ($up) { foreach ($d in $dns) { if (Test-ScanDnsServer $d) { $answering++ } } }
+        if ($up -and $kind -eq 'Wi-Fi' -and $null -eq $signal) { $signal = Get-ScanWifiSignal }
+        [pscustomobject]@{
+            Kind = $kind; Status = [string]$a.Status
+            HasIPv4 = ($ips.Count -gt 0); Apipa = (@($ips | Where-Object { $_ -like '169.254.*' }).Count -gt 0)
+            Usable = (@($ips | Where-Object { $_ -notlike '169.254.*' }).Count -gt 0)
+            Gateways = $(if ($c -and $c.DefaultIPGateway) { @($c.DefaultIPGateway).Count } else { 0 })
+            Dhcp = $(if ($c) { [bool]$c.DHCPEnabled } else { $true }); DhcpServer = $(if ($c) { [bool]$c.DHCPServer } else { $false })
+            LeaseExpired = $(if ($c -and $c.DHCPEnabled -and $c.DHCPLeaseExpires) { ([datetime]$c.DHCPLeaseExpires -lt (Get-Date)) } else { $false })
+            DnsServers = $dns.Count; DnsAnswering = $answering; StaticDns = $static
+        }
+    })
+    return [pscustomobject]@{ Adapters = $adapters; WifiSignal = $signal; DhcpEvents = (Read-ScanDhcpEvents $Ctx.Since) }
+}
+
+function Read-ScanDhcpEvents ([datetime]$Since) {
+    # Warnings and errors of the DHCP client; $null when the log cannot be read.
+    $e = Read-ScanLog 'Microsoft-Windows-Dhcp-Client/Admin' $Since @(2, 3) 5000
+    if ($null -eq $e) { return $null }
+    return @($e)
+}
+
 function Read-ScanNetwork ($Ctx) {
     # Runs NetDoctor next to this script (its log is written as usual, the Explorer stays shut).
     $nd = Join-Path $PSScriptRoot '../NetDoctor/Invoke-NetDoctor.ps1'
@@ -368,6 +425,35 @@ function Get-ScanBatteryFindings ($Raw, $Ctx) {
     return @()
 }
 
+function Get-ScanNetSetupFindings ($Raw, $Ctx) {
+    $out = [Collections.Generic.List[object]]::new()
+    $adapters = @($Raw.Adapters)
+    $up = @($adapters | Where-Object Status -eq 'Up')
+    if ($adapters.Count -and !$up.Count) {
+        $out.Add((New-ScanFinding 'Net setup' 'PROBLEM' ('No network adapter is connected ({0}).' -f ((@($adapters | ForEach-Object { '{0}: {1}' -f $_.Kind, $_.Status })) -join ', ')) @('Check the cable, the Wi-Fi switch and airplane mode; enable a disabled adapter in the network settings.')))
+    }
+    $anyUsable = [bool](@($up | Where-Object Usable).Count)
+    foreach ($a in $up) {
+        $w = '{0} adapter' -f $a.Kind
+        if ($a.Apipa -and !$a.Usable) { $out.Add((New-ScanFinding 'Net setup' $(if ($anyUsable) { 'HINT' } else { 'PROBLEM' }) ('The {0} has only a self-assigned 169.254.x.x address: no DHCP server answered.' -f $w) @('Restart the router, then disconnect and reconnect the adapter (or run ipconfig /renew).'))) }
+        elseif (!$a.HasIPv4) { $out.Add((New-ScanFinding 'Net setup' 'PROBLEM' ('The {0} is connected but has no IPv4 address.' -f $w) @('Restart the router and the adapter; check that DHCP is switched on.'))) }
+        if ($a.Usable -and $a.Gateways -eq 0) { $out.Add((New-ScanFinding 'Net setup' 'PROBLEM' ('The {0} has an address but no default gateway: no way out of the local network.' -f $w) @('Set the router address as gateway, or switch the adapter to automatic (DHCP).'))) }
+        if (!$a.Dhcp -and $a.Usable) { $out.Add((New-ScanFinding 'Net setup' 'HINT' ('The {0} uses an address set by hand (DHCP is off).' -f $w) @('Fine for a server; otherwise switch to "Obtain an IP address automatically".'))) }
+        if ($a.Dhcp -and $a.LeaseExpired) { $out.Add((New-ScanFinding 'Net setup' 'PROBLEM' ('The DHCP lease of the {0} has expired and was not renewed.' -f $w) @('Run ipconfig /renew; if it fails the router or its DHCP service is not answering.'))) }
+        if ($a.Usable -and $a.DnsServers -eq 0) { $out.Add((New-ScanFinding 'Net setup' 'PROBLEM' ('The {0} has no DNS server.' -f $w) @('Set DNS to automatic or enter the router address.'))) }
+        elseif ($a.DnsServers -gt 0 -and $a.DnsAnswering -eq 0) { $out.Add((New-ScanFinding 'Net setup' 'PROBLEM' ('None of the {0} DNS server(s) of the {1} answers.' -f $a.DnsServers, $w) @('Restart the router; try another DNS server (for example the router address).'))) }
+        elseif ($a.DnsServers -gt $a.DnsAnswering) { $out.Add((New-ScanFinding 'Net setup' 'HINT' ('{0} of {1} DNS servers of the {2} do not answer.' -f ($a.DnsServers - $a.DnsAnswering), $a.DnsServers, $w) @('Remove or replace the dead DNS server; it slows every lookup.'))) }
+        if ($a.StaticDns) { $out.Add((New-ScanFinding 'Net setup' 'HINT' ('The {0} uses DNS servers set by hand.' -f $w) @('Check they are the ones you want (a leftover entry can redirect or break name lookups).'))) }
+    }
+    if ($null -ne $Raw.WifiSignal -and $Raw.WifiSignal -lt 40) { $out.Add((New-ScanFinding 'Net setup' 'HINT' ('The Wi-Fi signal is weak ({0}%).' -f $Raw.WifiSignal) @('Move closer to the router, change its channel or use a cable.'))) }
+    $dhcp = @($Raw.DhcpEvents)
+    if ($null -ne $Raw.DhcpEvents -and $dhcp.Count -ge 5) {
+        $top = Format-ScanTop (@($dhcp | Group-Object Id) | ForEach-Object { [pscustomobject]@{ Name = ('ID ' + $_.Name); Count = $_.Count } }) 3
+        $out.Add((New-ScanFinding 'Net setup' 'HINT' ('{0} DHCP client warning(s) or error(s) in {1} days: {2}.' -f $dhcp.Count, $Ctx.Days, $top) @('Look at them in the Event Viewer (Applications and Services Logs > Microsoft > Windows > Dhcp-Client); many point to a router that answers late or not at all.')))
+    }
+    return $out.ToArray()
+}
+
 function Get-ScanNetworkFindings ($Raw, $Ctx) {
     # NetDoctor's own findings, without its OK lines.
     return @(@($Raw.Diagnosis) | Where-Object { $_.Level -in 'PROBLEM', 'HINT' } | ForEach-Object { New-ScanFinding 'Network' $_.Level $_.Title @($_.Actions) })
@@ -386,7 +472,8 @@ function Get-ScanModules ($Ctx) {
         @{ Name = 'Security';             Reader = 'Read-ScanSecurity';  Analyser = 'Get-ScanSecurityFindings' }
         @{ Name = 'Battery';              Reader = 'Read-ScanBattery';   Analyser = 'Get-ScanBatteryFindings' }
     )
-    if (!$Ctx.NoNetwork) { $m += @{ Name = 'Network'; Reader = 'Read-ScanNetwork'; Analyser = 'Get-ScanNetworkFindings' } }
+    if (!$Ctx.NoNetwork) { $m += @{ Name = 'Network setup'; Reader = 'Read-ScanNetSetup'; Analyser = 'Get-ScanNetSetupFindings' }
+                           $m += @{ Name = 'Network'; Reader = 'Read-ScanNetwork'; Analyser = 'Get-ScanNetworkFindings' } }
     $m += @{ Name = $(if ($Ctx.Quick) { 'System integrity (quick)' } else { 'System integrity (slow)' }); Reader = 'Read-ScanIntegrity'; Analyser = 'Get-ScanIntegrityFindings' }
     return $m
 }
