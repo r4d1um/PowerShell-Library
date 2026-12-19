@@ -70,6 +70,24 @@ Describe 'DeepScan analysers' {
     }
 }
 
+Describe 'DeepScan CBS log' {
+    It 'reads only what was appended and counts damaged files' {
+        $f = Join-Path $TestDrive 'CBS.log'
+        Set-Content -LiteralPath $f -Value "old [SR] Cannot repair member file [x]`nold line" -NoNewline
+        $len = Get-ScanFileLength $f
+        Add-Content -LiteralPath $f -Value "`n[SR] Cannot repair member file [a]`n[SR] Hashes for file member b do not match`nplain line"
+        Get-ScanSfcViolations (Read-ScanFileFrom $f $len) | Should -Be 2
+        Get-ScanSfcViolations (Read-ScanFileFrom $f (Get-ScanFileLength $f)) | Should -Be 0
+    }
+    It 'reads the whole file after a rotation and returns null for a missing file' {
+        $f = Join-Path $TestDrive 'CBS2.log'
+        Set-Content -LiteralPath $f -Value '[SR] Cannot repair member file [a]'
+        Get-ScanSfcViolations (Read-ScanFileFrom $f 99999) | Should -Be 1
+        Read-ScanFileFrom (Join-Path $TestDrive 'none.log') 0 | Should -BeNullOrEmpty
+        Get-ScanSfcViolations $null | Should -BeNullOrEmpty
+    }
+}
+
 Describe 'DeepScan runner' {
     It 'lists a module without data or with an error under NotChecked and goes on' {
         Mock Get-ScanModules { @(
