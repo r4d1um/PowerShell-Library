@@ -30,6 +30,7 @@
       Recovery         Windows recovery environment, restore points
       Processes and ports  programs started from Temp, largest users, listening ports
       Power plan, Certificates
+      Clock, Proxy and hosts, Defender scan, Hardware errors, Printing and backup, Disk temperature
       Router (UPnP)    the router's own internet link status and online time (no login)
       Net quality      packet loss and latency to the router and the internet, DNS answer times
       Age        Windows build past its support end, old BIOS, old graphics/network drivers, unsigned drivers
@@ -72,7 +73,7 @@ param(
     [ValidateRange(1,90)][int]$Days = 14,
     [string]$ReportDir, [switch]$Quick, [switch]$NoNetwork, [switch]$Json, [switch]$PreflightOnly, [switch]$NoRollback, [switch]$NoOpen
 )
-$script:Version = '1.4.0'
+$script:Version = '1.5.0'
 Import-Module (Join-Path $PSScriptRoot '../../modules/PCWatch.Core/PCWatch.Core.psd1') -ErrorAction Stop
 
 [Flags()] enum ScanState {
@@ -583,6 +584,105 @@ function Read-ScanCerts ($Ctx) {
     } catch { return $null }
 }
 
+function Read-ScanTime ($Ctx) {
+    $svc = $null
+    try { $svc = Get-Service -Name W32Time -ErrorAction Stop } catch { return $null }
+    $last = $null
+    try {
+        $t = (& w32tm.exe /query /status 2>$null) | Out-String
+        foreach ($m in [regex]::Matches($t, '(\d{1,4}[./-]\d{1,2}[./-]\d{1,4}[ ,T]+\d{1,2}:\d{2}:\d{2})')) {
+            $d = [datetime]::MinValue
+            if ([datetime]::TryParse($m.Groups[1].Value, [Globalization.CultureInfo]::CurrentCulture, 'None', [ref]$d) -and $d -lt (Get-Date).AddMinutes(5)) { $last = $d }
+        }
+    } catch { $last = $null }
+    return [pscustomobject]@{ Running = ([string]$svc.Status -eq 'Running'); Disabled = ([string]$svc.StartType -eq 'Disabled')
+        LastSyncDays = $(if ($last) { [int]((Get-Date) - $last).TotalDays } else { $null }) }
+}
+
+function Get-ScanHostsEntries ([string[]]$Lines) {
+    # Real entries of a hosts file: address and name, comments and localhost lines dropped.
+    $out = @()
+    foreach ($ln in @($Lines)) {
+        $x = ([string]$ln -replace '#.*$', '').Trim()
+        if (!$x) { continue }
+        $p = @($x -split '\s+')
+        if ($p.Count -lt 2) { continue }
+        foreach ($name in $p[1..($p.Count - 1)]) { if ($name -notmatch '^(?i)localhost$|^(?i)broadcasthost$|^ip6-') { $out += [pscustomobject]@{ Name = $name } } }
+    }
+    return @($out)
+}
+
+function Read-ScanProxyHosts ($Ctx) {
+    $proxy = $false
+    $pac = $false
+    $local = $false
+    try {
+        $k = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction Stop
+        $proxy = [bool]($k.PSObject.Properties['ProxyEnable'] -and $k.ProxyEnable -eq 1)
+        $pac = [bool]($k.PSObject.Properties['AutoConfigURL'] -and $k.AutoConfigURL)
+        $local = [bool]($proxy -and $k.PSObject.Properties['ProxyServer'] -and ([string]$k.ProxyServer -match '(?i)127\.0\.0\.1|localhost|\[::1\]'))
+    } catch { Write-Verbose 'no proxy settings' }
+    $entries = $null
+    try { $entries = @(Get-ScanHostsEntries (Get-Content -LiteralPath (Join-Path $env:SystemRoot 'System32\drivers\etc\hosts') -ErrorAction Stop)) } catch { $entries = $null }
+    $sus = @()
+    if ($entries) { $sus = @($entries | Where-Object { $_.Name -match '(?i)microsoft|windows|update|defender|google|bank|paypal|amazon|avast|kaspersky|eset|malwarebytes' } | ForEach-Object { $_.Name } | Select-Object -Unique) }
+    return [pscustomobject]@{ Proxy = $proxy; Pac = $pac; LocalProxy = $local; HostsCount = $(if ($null -ne $entries) { $entries.Count } else { $null }); Suspicious = $sus }
+}
+
+function Read-ScanDefenderScan ($Ctx) {
+    try {
+        $s = Get-MpComputerStatus -ErrorAction Stop
+        if (-not $s.AMServiceEnabled) { return $null }
+        $q = $s.QuickScanEndTime
+        $f = $s.FullScanEndTime
+        $newest = @($q, $f | Where-Object { $_ -and $_ -gt [datetime]'2001-01-01' } | Sort-Object -Descending | Select-Object -First 1)
+        return [pscustomobject]@{ DaysSince = $(if ($newest.Count) { [int]((Get-Date) - $newest[0]).TotalDays } else { $null }); RealTime = [bool]$s.RealTimeProtectionEnabled }
+    } catch { return $null }
+}
+
+function Read-ScanHwErrors ($Ctx) {
+    $whea = 0
+    $memFail = 0
+    $memOk = 0
+    $seen = $false
+    try { $whea = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WHEA-Logger'; Level = 1, 2, 3; StartTime = $Ctx.Since } -MaxEvents 500 -ErrorAction Stop).Count; $seen = $true }
+    catch { if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { $seen = $true } }
+    try { $m = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-MemoryDiagnostics-Results'; StartTime = $Ctx.Since } -MaxEvents 50 -ErrorAction Stop)
+          $memFail = @($m | Where-Object Id -eq 1201).Count; $memOk = @($m | Where-Object Id -eq 1101).Count; $seen = $true }
+    catch { Write-Verbose 'no memory diagnostics events' }
+    if (!$seen) { return $null }
+    return [pscustomobject]@{ Whea = $whea; MemFail = $memFail; MemOk = $memOk }
+}
+
+function Read-ScanPrintBackup ($Ctx) {
+    $sp = $null
+    try { $sp = Get-Service -Name Spooler -ErrorAction Stop } catch { Write-Verbose 'no spooler' }
+    $stuck = $null
+    try {
+        $dir = Join-Path $env:SystemRoot 'System32\spool\PRINTERS'
+        $stuck = @(Get-ChildItem -LiteralPath $dir -File -ErrorAction Stop | Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-1) }).Count
+    } catch { $stuck = $null }
+    $fh = $null
+    try { $fh = ([string](Get-Service -Name fhsvc -ErrorAction Stop).Status -eq 'Running') } catch { Write-Verbose 'no file history service' }
+    $fail = 0
+    try { $fail = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-Backup'; Id = 5, 9, 17, 22, 49, 50, 52, 100, 517, 561; StartTime = $Ctx.Since } -MaxEvents 100 -ErrorAction Stop).Count }
+    catch { Write-Verbose 'no backup failures' }
+    if (!$sp -and $null -eq $stuck -and $null -eq $fh) { return $null }
+    return [pscustomobject]@{ SpoolerStopped = [bool]($sp -and [string]$sp.Status -ne 'Running' -and [string]$sp.StartType -eq 'Automatic'); StuckJobs = $stuck; FileHistoryRunning = $fh; BackupFailures = $fail }
+}
+
+function Read-ScanDiskTemps ($Ctx) {
+    try {
+        $rows = @(Get-PhysicalDisk -ErrorAction Stop | ForEach-Object {
+            $d = $_
+            $c = $d | Get-StorageReliabilityCounter -ErrorAction SilentlyContinue
+            if ($c -and $c.PSObject.Properties['Temperature'] -and $null -ne $c.Temperature -and $c.Temperature -gt 0) {
+                [pscustomobject]@{ Name = [string]$d.FriendlyName; Type = [string]$d.MediaType; Celsius = [int]$c.Temperature } } })
+        if (!$rows.Count) { return $null }
+        return [pscustomobject]@{ Disks = $rows }
+    } catch { return $null }
+}
+
 function Test-ScanDnsServer ([string]$Server) {
     try { $null = Resolve-DnsName -Name $script:ProbeHost -Server $Server -DnsOnly -QuickTimeout -ErrorAction Stop; return $true } catch { return $false }
 }
@@ -1000,6 +1100,57 @@ function Get-ScanCertFindings ($Raw, $Ctx) {
     return @()
 }
 
+function Get-ScanTimeFindings ($Raw, $Ctx) {
+    $out = [Collections.Generic.List[object]]::new()
+    if ($Raw.Disabled) { $out.Add((New-ScanFinding 'Clock' 'HINT' 'The Windows Time service is disabled: the clock is never corrected.' @('Set its start type to Automatic and start it (services.msc, "Windows Time").'))) }
+    elseif (!$Raw.Running) { $out.Add((New-ScanFinding 'Clock' 'HINT' 'The Windows Time service is not running.' @('Start it (services.msc, "Windows Time"); a wrong clock breaks sign-ins and certificates.'))) }
+    if ($null -ne $Raw.LastSyncDays -and $Raw.LastSyncDays -gt 7) { $out.Add((New-ScanFinding 'Clock' 'HINT' ('The clock was last synchronised {0} days ago.' -f $Raw.LastSyncDays) @('Run w32tm /resync in an administrator window; check that time.windows.com is reachable.'))) }
+    return $out.ToArray()
+}
+
+function Get-ScanProxyHostsFindings ($Raw, $Ctx) {
+    $out = [Collections.Generic.List[object]]::new()
+    if ($Raw.LocalProxy) { $out.Add((New-ScanFinding 'Proxy and hosts' 'PROBLEM' 'All web traffic goes through a proxy on this PC itself (127.0.0.1).' @('Fine for a tool you installed on purpose; otherwise malware does this. Switch it off in Settings > Network > Proxy and scan the PC.'))) }
+    elseif ($Raw.Proxy) { $out.Add((New-ScanFinding 'Proxy and hosts' 'HINT' 'A manual proxy server is set for the user.' @('If you did not set it, switch it off in Settings > Network > Proxy; a dead proxy breaks the internet.'))) }
+    if ($Raw.Pac) { $out.Add((New-ScanFinding 'Proxy and hosts' 'HINT' 'A proxy auto-config script is set for the user.' @('Check Settings > Network > Proxy > "Use setup script".'))) }
+    if (@($Raw.Suspicious).Count) { $out.Add((New-ScanFinding 'Proxy and hosts' 'PROBLEM' ('The hosts file redirects names of Windows, security or well-known sites: {0}.' -f (@($Raw.Suspicious | Select-Object -First 6) -join ', ')) @('Open C:\Windows\System32\drivers\etc\hosts as administrator and remove entries you did not make.'))) }
+    elseif ($Raw.HostsCount -gt 20) { $out.Add((New-ScanFinding 'Proxy and hosts' 'HINT' ('The hosts file has {0} entries.' -f $Raw.HostsCount) @('Fine for a blocklist you installed; otherwise look through the file.'))) }
+    return $out.ToArray()
+}
+
+function Get-ScanDefenderScanFindings ($Raw, $Ctx) {
+    if ($null -eq $Raw.DaysSince) { return @(New-ScanFinding 'Defender scan' 'HINT' 'Defender has never finished a scan.' @('Run a quick scan in Windows Security.')) }
+    if ($Raw.DaysSince -gt 30) { return @(New-ScanFinding 'Defender scan' 'HINT' ('The last Defender scan finished {0} days ago.' -f $Raw.DaysSince) @('Run a quick scan in Windows Security; scheduled scans may be off.')) }
+    return @()
+}
+
+function Get-ScanHwErrorFindings ($Raw, $Ctx) {
+    $out = [Collections.Generic.List[object]]::new()
+    if ($Raw.MemFail -gt 0) { $out.Add((New-ScanFinding 'Hardware errors' 'PROBLEM' ('The Windows memory test found errors ({0} time(s)).' -f $Raw.MemFail) @('Test the RAM modules one by one, reseat them or replace the faulty one.'))) }
+    if ($Raw.Whea -ge 5) { $out.Add((New-ScanFinding 'Hardware errors' 'PROBLEM' ('{0} hardware errors were reported by Windows (WHEA: memory, processor or bus) in {1} days.' -f $Raw.Whea, $Ctx.Days) @('Look at the System log (source WHEA-Logger) for the part; check temperatures, reseat RAM, update BIOS.'))) }
+    elseif ($Raw.Whea -gt 0) { $out.Add((New-ScanFinding 'Hardware errors' 'HINT' ('{0} hardware error(s) were reported by Windows (WHEA) in {1} days.' -f $Raw.Whea, $Ctx.Days) @('A single corrected error is common; if it repeats, look at the System log (source WHEA-Logger).'))) }
+    return $out.ToArray()
+}
+
+function Get-ScanPrintBackupFindings ($Raw, $Ctx) {
+    $out = [Collections.Generic.List[object]]::new()
+    if ($Raw.SpoolerStopped) { $out.Add((New-ScanFinding 'Printing and backup' 'HINT' 'The print spooler is set to start automatically but is stopped.' @('Start it (services.msc, "Print Spooler"); look at the System log for why it stopped.'))) }
+    if ($Raw.StuckJobs -gt 0) { $out.Add((New-ScanFinding 'Printing and backup' 'HINT' ('{0} print job(s) have been stuck in the queue for over a day.' -f $Raw.StuckJobs) @('Stop the spooler, empty C:\Windows\System32\spool\PRINTERS, start it again.'))) }
+    if ($Raw.BackupFailures -gt 0) { $out.Add((New-ScanFinding 'Printing and backup' 'PROBLEM' ('Windows Backup reported {0} failure(s) in {1} days.' -f $Raw.BackupFailures, $Ctx.Days) @('Open Backup and Restore and read the error; check the target drive.'))) }
+    return $out.ToArray()
+}
+
+function Get-ScanPrintBackupDetails ($Raw, $Ctx) {
+    $fh = if ($null -eq $Raw.FileHistoryRunning) { 'not available' } elseif ($Raw.FileHistoryRunning) { 'service running' } else { 'service stopped (ignore it if you use another backup tool)' }
+    return @('File History: {0}.' -f $fh)
+}
+
+function Get-ScanDiskTempFindings ($Raw, $Ctx) {
+    $hot = @($Raw.Disks | Where-Object { $_.Celsius -ge $(if ($_.Type -eq 'HDD') { 55 } else { 70 }) })
+    if (!$hot.Count) { return @() }
+    return @(New-ScanFinding 'Disk temperature' 'HINT' ('{0} drive(s) run hot: {1}.' -f $hot.Count, ((@($hot | ForEach-Object { '{0} ({1} C)' -f $_.Name, $_.Celsius })) -join ', ')) @('Check airflow and dust; a hot SSD throttles, a hot hard disk wears out sooner.'))
+}
+
 function Get-ScanNetSetupFindings ($Raw, $Ctx) {
     $out = [Collections.Generic.List[object]]::new()
     $adapters = @($Raw.Adapters)
@@ -1090,6 +1241,12 @@ function Get-ScanModules ($Ctx) {
         @{ Name = 'Processes and ports';  Reader = 'Read-ScanProcesses'; Analyser = 'Get-ScanProcessFindings'; Details = 'Get-ScanProcessDetails' }
         @{ Name = 'Power plan';           Reader = 'Read-ScanPower';     Analyser = 'Get-ScanPowerFindings' }
         @{ Name = 'Certificates';         Reader = 'Read-ScanCerts';     Analyser = 'Get-ScanCertFindings' }
+        @{ Name = 'Clock';                Reader = 'Read-ScanTime';      Analyser = 'Get-ScanTimeFindings' }
+        @{ Name = 'Proxy and hosts';      Reader = 'Read-ScanProxyHosts'; Analyser = 'Get-ScanProxyHostsFindings' }
+        @{ Name = 'Defender scan';        Reader = 'Read-ScanDefenderScan'; Analyser = 'Get-ScanDefenderScanFindings' }
+        @{ Name = 'Hardware errors';      Reader = 'Read-ScanHwErrors';  Analyser = 'Get-ScanHwErrorFindings' }
+        @{ Name = 'Printing and backup';  Reader = 'Read-ScanPrintBackup'; Analyser = 'Get-ScanPrintBackupFindings'; Details = 'Get-ScanPrintBackupDetails' }
+        @{ Name = 'Disk temperature';     Reader = 'Read-ScanDiskTemps'; Analyser = 'Get-ScanDiskTempFindings' }
     )
     if (!$Ctx.NoNetwork) { $m += @{ Name = 'Router (UPnP)'; Reader = 'Read-ScanRouter'; Analyser = 'Get-ScanRouterFindings'; Details = 'Get-ScanRouterDetails' }
                            if (!$Ctx.Quick) { $m += @{ Name = 'Network quality'; Reader = 'Read-ScanNetQuality'; Analyser = 'Get-ScanNetQualityFindings' } }

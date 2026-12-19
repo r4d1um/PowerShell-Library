@@ -6,6 +6,10 @@ a script's version is `$script:Version` at the top of the script, the module's v
 
 ## PowerShell-Library
 
+### 2.9.0 - 2026-12-19
+
+- DeepScan 1.5.0: six more checks (clock, proxy and hosts file, Defender scan age, hardware errors, printing and backup, disk temperature).
+
 ### 2.8.0 - 2026-12-19
 
 - DeepScan 1.4.0: eleven new checks (update failures, persistence, hardening, boot slowdowns, recovery, processes and ports, power plan, certificates, router by UPnP, network quality).
@@ -103,6 +107,10 @@ a script's version is `$script:Version` at the top of the script, the module's v
   tests, version inventory and SHA-256 checksums.
 
 ## DeepScan
+
+### 1.5.0 - 2026-12-19
+
+- New modules: Clock (Windows Time service, last sync), Proxy and hosts (manual proxy, setup script, local proxy, redirected names in the hosts file), Defender scan (age of the last scan), Hardware errors (memory test results, WHEA events), Printing and backup (spooler, stuck jobs, Windows Backup failures, File History state), Disk temperature.
 
 ### 1.4.0 - 2026-12-19
 
