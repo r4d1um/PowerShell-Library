@@ -6,6 +6,10 @@ a script's version is `$script:Version` at the top of the script, the module's v
 
 ## PowerShell-Library
 
+### 2.5.0 - 2026-12-19
+
+- DeepScan 1.1.0: new module "Net setup" (adapter state, 169.254 address, DHCP and lease, gateway, DNS servers, Wi-Fi signal, DHCP client events).
+
 ### 2.4.2 - 2026-12-19
 
 - DeepScan 1.0.2: a PC without a battery lists Battery as "Not applicable on this PC" instead of "Not checked".
@@ -83,6 +87,10 @@ a script's version is `$script:Version` at the top of the script, the module's v
   tests, version inventory and SHA-256 checksums.
 
 ## DeepScan
+
+### 1.1.0 - 2026-12-19
+
+- New module "Net setup": per connected adapter a self-assigned 169.254 address, no address, DHCP off, expired lease, missing default gateway, no or dead DNS server, DNS set by hand, weak Wi-Fi signal; DHCP client warnings and errors of the period. Complements the NetDoctor module (outages, live test).
 
 ### 1.0.2 - 2026-12-19
 

@@ -70,6 +70,44 @@ Describe 'DeepScan analysers' {
     }
 }
 
+Describe 'DeepScan network setup' {
+    BeforeAll {
+        function New-Nic ($Kind = 'Ethernet', $Status = 'Up', $Usable = $true, $Apipa = $false, $Gw = 1, $Dhcp = $true, $Lease = $false, $Dns = 2, $Ans = 2, $Static = $false) {
+            [pscustomobject]@{ Kind = $Kind; Status = $Status; HasIPv4 = ($Usable -or $Apipa); Apipa = $Apipa; Usable = $Usable; Gateways = $Gw; Dhcp = $Dhcp; DhcpServer = $true
+                LeaseExpired = $Lease; DnsServers = $Dns; DnsAnswering = $Ans; StaticDns = $Static }
+        }
+        function New-NetRaw ($Nics, $Signal = $null, $Dhcp = @()) { [pscustomobject]@{ Adapters = @($Nics); WifiSignal = $Signal; DhcpEvents = $Dhcp } }
+    }
+    It 'a healthy adapter is quiet' { @(Get-ScanNetSetupFindings (New-NetRaw (New-Nic)) $Ctx).Count | Should -Be 0 }
+    It 'a self-assigned 169.254 address is a problem, a hint when another adapter works' {
+        (Get-ScanNetSetupFindings (New-NetRaw (New-Nic -Usable $false -Apipa $true)) $Ctx)[0].Level | Should -Be 'PROBLEM'
+        (Get-ScanNetSetupFindings (New-NetRaw @((New-Nic -Usable $false -Apipa $true), (New-Nic 'Wi-Fi'))) $Ctx)[0].Level | Should -Be 'HINT'
+    }
+    It 'reports no adapter up, missing gateway, expired lease, static address' {
+        (Get-ScanNetSetupFindings (New-NetRaw (New-Nic -Status 'Disconnected')) $Ctx)[0].Title | Should -BeLike 'No network adapter is connected*'
+        (Get-ScanNetSetupFindings (New-NetRaw (New-Nic -Gw 0)) $Ctx)[0].Title | Should -BeLike '*no default gateway*'
+        (Get-ScanNetSetupFindings (New-NetRaw (New-Nic -Lease $true)) $Ctx)[0].Title | Should -BeLike '*lease*expired*'
+        (Get-ScanNetSetupFindings (New-NetRaw (New-Nic -Dhcp $false)) $Ctx)[0].Level | Should -Be 'HINT'
+    }
+    It 'judges the DNS servers: none, none answering, some answering, set by hand' {
+        (Get-ScanNetSetupFindings (New-NetRaw (New-Nic -Dns 0 -Ans 0)) $Ctx)[0].Title | Should -BeLike '*no DNS server*'
+        (Get-ScanNetSetupFindings (New-NetRaw (New-Nic -Dns 2 -Ans 0)) $Ctx)[0].Level | Should -Be 'PROBLEM'
+        (Get-ScanNetSetupFindings (New-NetRaw (New-Nic -Dns 2 -Ans 1)) $Ctx)[0].Level | Should -Be 'HINT'
+        (Get-ScanNetSetupFindings (New-NetRaw (New-Nic -Static $true)) $Ctx)[0].Title | Should -BeLike '*set by hand*'
+    }
+    It 'weak Wi-Fi signal and many DHCP client events' {
+        (Get-ScanNetSetupFindings (New-NetRaw (New-Nic 'Wi-Fi') 25) $Ctx)[0].Title | Should -BeLike '*signal is weak (25%)*'
+        @(Get-ScanNetSetupFindings (New-NetRaw (New-Nic 'Wi-Fi') 80) $Ctx).Count | Should -Be 0
+        $ev = @(1..6 | ForEach-Object { [pscustomobject]@{ Id = 1002; At = Get-Date; Provider = 'x'; Data0 = '' } })
+        (Get-ScanNetSetupFindings (New-NetRaw (New-Nic) $null $ev) $Ctx)[0].Title | Should -BeLike '*6 DHCP client*ID 1002 (6)*'
+        @(Get-ScanNetSetupFindings (New-NetRaw (New-Nic) $null @($ev[0])) $Ctx).Count | Should -Be 0
+    }
+    It 'is part of the plan and dropped with -NoNetwork' {
+        @(Get-ScanModules ([pscustomobject]@{ Quick = $true; NoNetwork = $false }) | ForEach-Object { $_.Name }) | Should -Contain 'Network setup'
+        @(Get-ScanModules $Ctx | ForEach-Object { $_.Name }) | Should -Not -Contain 'Network setup'
+    }
+}
+
 Describe 'DeepScan CBS log' {
     It 'reads only what was appended and counts damaged files' {
         $f = Join-Path $TestDrive 'CBS.log'
