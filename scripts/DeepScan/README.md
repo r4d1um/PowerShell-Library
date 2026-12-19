@@ -24,6 +24,9 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 | `-NoNetwork` | Skip all network modules (setup, router, quality, NetDoctor). |
 | `-NoOpen` | Do not open the Explorer. |
 | `-Json` | Print one JSON object instead of the screen. |
+| `-PreflightOnly` | Only check that this is Windows; nothing else runs. |
+| `-WhatIf` | Same as `-PreflightOnly`: changes nothing. |
+| `-NoRollback` | Accepted for the common interface; no effect, DeepScan changes nothing. |
 
 ## What it checks
 

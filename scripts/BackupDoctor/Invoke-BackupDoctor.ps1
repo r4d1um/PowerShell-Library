@@ -52,7 +52,8 @@ param(
     [ValidateRange(1,600)][int]$IntervalSeconds = 20,
     [string]$ReportDir, [switch]$Repair, [switch]$Yes, [switch]$Json, [switch]$PreflightOnly, [switch]$NoRollback, [switch]$NoOpen
 )
-$script:Version = '1.4.0'
+$script:Version = '1.4.1'
+Set-StrictMode -Version Latest
 Import-Module (Join-Path $PSScriptRoot '../../modules/PCWatch.Core/PCWatch.Core.psd1') -ErrorAction Stop
 
 [Flags()] enum DoctorState {
@@ -219,7 +220,7 @@ function Get-DoctorRows ($Result, $Prefix) {
 
 function Get-DoctorCount ($Rows) {
     $n = 0
-    foreach ($r in @($Rows)) { $n += [int]$r.Count }
+    foreach ($r in $Rows) { if ($null -ne $r) { $n += [int]$r.Count } }
     return $n
 }
 

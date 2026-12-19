@@ -6,6 +6,10 @@ a script's version is `$script:Version` at the top of the script, the module's v
 
 ## PowerShell-Library
 
+### 3.0.1 - 2026-12-19
+
+- Strict mode (`Set-StrictMode -Version Latest`) in six scripts (AcronisLogWatch, BackupDoctor, BackupWatch, DeepScan, NetDoctor, SleepWatch): reading an undefined variable or property now stops the script instead of passing silently. READMEs document the switches each script accepts (`-PreflightOnly`, `-WhatIf`, `-NoRollback`, `-Json`, `-NoOpen`). Running the tests under strict mode also exposed two spots that only worked by accident: BackupDoctor's count helper (an empty result counted as an error) and DeepScan's module runner (a hashtable property read for a missing Details entry). Both now read the same values as before. No other behaviour change.
+
 ### 3.0.0 - 2026-12-19
 
 - Breaking default: DiskSpaceWatch 2.0.0 only reports; the permanent cleanup needs the new switch `-EnableCleanup`.
@@ -114,6 +118,10 @@ a script's version is `$script:Version` at the top of the script, the module's v
 
 ## DeepScan
 
+### 1.5.1 - 2026-12-19
+
+- Strict mode (`Set-StrictMode -Version Latest`); README documents `-PreflightOnly`, `-WhatIf` and `-NoRollback` (no effect).
+
 ### 1.5.0 - 2026-12-19
 
 - New modules: Clock (Windows Time service, last sync), Proxy and hosts (manual proxy, setup script, local proxy, redirected names in the hosts file), Defender scan (age of the last scan), Hardware errors (memory test results, WHEA events), Printing and backup (spooler, stuck jobs, Windows Backup failures, File History state), Disk temperature.
@@ -167,6 +175,10 @@ a script's version is `$script:Version` at the top of the script, the module's v
 
 ## NetDoctor
 
+### 1.1.2 - 2026-12-19
+
+- Strict mode (`Set-StrictMode -Version Latest`); README documents `-PreflightOnly`, `-WhatIf` and `-NoRollback` (no effect).
+
 ### 1.1.1 - 2026-12-19
 
 - Fix: with `-NoLog` (without `-Json`) the diagnosis is shown on the console again; only the file and the Explorer call are skipped. `-Json -NoLog` still gives one JSON object with `Log` null.
@@ -181,6 +193,10 @@ a script's version is `$script:Version` at the top of the script, the module's v
 
 ## SleepWatch
 
+### 1.2.1 - 2026-12-19
+
+- Strict mode (`Set-StrictMode -Version Latest`); README documents `-Json`, `-PreflightOnly`, `-WhatIf`, `-NoRollback` and `-NoOpen`.
+
 ### 1.2.0 - 2026-12-19
 
 - The repair result is taken from the real rollback: `RolledBack` is true only when every step was undone; new JSON field `RollbackStatus` (`NotNeeded`, `Complete`, `Incomplete`, `Skipped`). With `-NoRollback` or a failed undo the text no longer says the settings were set back. The sleep timeout is not changed when its old value cannot be read; a failing adapter undo is no longer hidden.
@@ -194,6 +210,10 @@ a script's version is `$script:Version` at the top of the script, the module's v
 - First release: compares Windows power events with the Acronis backup runs (asleep, after wake, cut off by sleep, standby, awake), reads the sleep settings, explains the result and offers a separate -Repair (Start-SleepWatch-Repair.cmd) with plan, question and undo.
 
 ## BackupDoctor
+
+### 1.4.1 - 2026-12-19
+
+- Strict mode (`Set-StrictMode -Version Latest`); README documents `-Json`, `-PreflightOnly`, `-WhatIf`, `-NoRollback` and `-NoOpen`.
 
 ### 1.4.0 - 2026-12-19
 
@@ -225,6 +245,10 @@ a script's version is `$script:Version` at the top of the script, the module's v
 
 ## AcronisLogWatch
 
+### 1.1.1 - 2026-12-19
+
+- Strict mode (`Set-StrictMode -Version Latest`); README documents `-NoRollback`.
+
 ### 1.1.0 - 2026-12-19
 
 - After a report was written, show its path and open the Explorer with it selected (not with -Json); -NoOpen switches it off.
@@ -234,6 +258,10 @@ a script's version is `$script:Version` at the top of the script, the module's v
 - New: on-demand, read-only Acronis log check with run timeline, success bar, error code table, findings and verdict; redacted JSON report.
 
 ## BackupWatch
+
+### 1.4.1 - 2026-12-19
+
+- Strict mode (`Set-StrictMode -Version Latest`).
 
 ### 1.4.0 - 2026-12-19
 
