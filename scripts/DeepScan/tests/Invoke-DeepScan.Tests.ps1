@@ -108,6 +108,34 @@ Describe 'DeepScan network setup' {
     }
 }
 
+Describe 'DeepScan network details' {
+    BeforeAll {
+        $script:NetRaw = [pscustomobject]@{
+            Diagnosis = @([pscustomobject]@{ Level = 'OK'; Title = 'fine'; Actions = @() })
+            Outages = @([pscustomobject]@{ From = '2026-01-10T03:00:00'; To = '2026-01-10T03:20:00'; Seconds = 1200; Ongoing = $false; Cause = 'WifiDropped'; CauseText = 'Wi-Fi connection dropped' })
+            Live = [pscustomobject]@{ AdapterUp = $true; HasAddress = $true; GatewayPing = $true; InternetPing = $true; Dns = $false; Web = $null } }
+    }
+    It 'lists outages with cause and the live test' {
+        $t = (Get-ScanNetworkDetails $NetRaw $Ctx) -join "`n"
+        $t | Should -Match '2026-01-10 03:00:00 - 03:20:00\s+20 min\s+Wi-Fi connection dropped'
+        $t | Should -Match 'Names resolve\s+FAILED'
+        $t | Should -Match 'Windows web probe\s+not tested'
+    }
+    It 'says so when there was no outage' {
+        $raw = [pscustomobject]@{ Diagnosis = @(); Outages = @(); Live = $null }
+        (Get-ScanNetworkDetails $raw $Ctx) -join "`n" | Should -Match 'No outage in the last 14 day'
+    }
+    It 'the runner keeps the details and the log shows them even without a finding' {
+        Mock Get-ScanModules { @(@{ Name = 'Network'; Reader = 'Read-ScanNetwork'; Analyser = 'Get-ScanNetworkFindings'; Details = 'Get-ScanNetworkDetails' }) }
+        Mock Read-ScanNetwork { [pscustomobject]@{ Diagnosis = @([pscustomobject]@{ Level = 'OK'; Title = 'fine'; Actions = @() }); Outages = @(); Live = $null } }
+        $r = Invoke-ScanModules $Ctx
+        $r.Findings.Count | Should -Be 0
+        $text = (@(Get-ScanReportLines $r 'HEALTHY' 14 $true $true) | ForEach-Object { $_.Text }) -join "`n"
+        $text | Should -Match 'Details: Network'
+        $text | Should -Match 'No outage'
+    }
+}
+
 Describe 'DeepScan CBS log' {
     It 'reads only what was appended and counts damaged files' {
         $f = Join-Path $TestDrive 'CBS.log'

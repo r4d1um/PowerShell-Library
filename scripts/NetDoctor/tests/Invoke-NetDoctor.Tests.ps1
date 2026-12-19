@@ -122,6 +122,17 @@ Describe 'NetDoctor run' {
         $script:Opened | Should -Be $log[0].FullName
         $script:DoctorExit | Should -Be 40
     }
+    It 'with -NoLog writes no file, opens nothing and puts CauseText into the JSON' {
+        Mock Test-PCWatchWindows { $true }
+        Mock Read-NetEvents { [pscustomobject]@{ Network = @((New-Ev 10001 10), (New-Ev 10000 40)); Wlan = @(New-Ev 8003 9); Dhcp = @(); Dns = @(); Sleep = @(); Boot = @() } }
+        Mock Get-NetLive { $script:LiveOk }
+        Mock Open-ReportFolder { throw 'must not open' }
+        $dir = Join-Path $TestDrive 'nolog'
+        $json = (Invoke-NetDoctor 3 $dir $true $false $false $false $true | Out-String) | ConvertFrom-Json
+        Test-Path -LiteralPath $dir | Should -BeFalse
+        $json.Outages[0].CauseText | Should -Be 'Wi-Fi connection dropped'
+        $json.Log | Should -BeNullOrEmpty
+    }
     It 'writes nothing with -PreflightOnly' {
         Mock Test-PCWatchWindows { $true }
         $dir = Join-Path $TestDrive 'pre'

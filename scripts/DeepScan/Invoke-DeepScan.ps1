@@ -57,7 +57,7 @@ param(
     [ValidateRange(1,90)][int]$Days = 14,
     [string]$ReportDir, [switch]$Quick, [switch]$NoNetwork, [switch]$Json, [switch]$PreflightOnly, [switch]$NoRollback, [switch]$NoOpen
 )
-$script:Version = '1.1.0'
+$script:Version = '1.2.0'
 Import-Module (Join-Path $PSScriptRoot '../../modules/PCWatch.Core/PCWatch.Core.psd1') -ErrorAction Stop
 
 [Flags()] enum ScanState {
@@ -292,12 +292,12 @@ function Read-ScanDhcpEvents ([datetime]$Since) {
 }
 
 function Read-ScanNetwork ($Ctx) {
-    # Runs NetDoctor next to this script (its log is written as usual, the Explorer stays shut).
+    # Runs NetDoctor next to this script without its own log; DeepScan puts the details into its log.
     $nd = Join-Path $PSScriptRoot '../NetDoctor/Invoke-NetDoctor.ps1'
     if (!(Test-Path -LiteralPath $nd)) { return $null }
     try {
         $exe = if (Get-Command powershell.exe -ErrorAction SilentlyContinue) { 'powershell.exe' } else { 'pwsh' }
-        $text = (& $exe -NoProfile -ExecutionPolicy Bypass -File $nd -Json -NoOpen -Days ([Math]::Min(30, $Ctx.Days)) | Out-String)
+        $text = (& $exe -NoProfile -ExecutionPolicy Bypass -File $nd -Json -NoOpen -NoLog -Days ([Math]::Min(30, $Ctx.Days)) | Out-String)
         return ($text | ConvertFrom-Json)
     } catch { return $null }
 }
@@ -459,6 +459,36 @@ function Get-ScanNetworkFindings ($Raw, $Ctx) {
     return @(@($Raw.Diagnosis) | Where-Object { $_.Level -in 'PROBLEM', 'HINT' } | ForEach-Object { New-ScanFinding 'Network' $_.Level $_.Title @($_.Actions) })
 }
 
+function Format-ScanDuration ([int]$Seconds) {
+    if ($Seconds -lt 120) { return '{0} s' -f $Seconds }
+    if ($Seconds -lt 7200) { return '{0} min' -f [int][math]::Round($Seconds / 60) }
+    return '{0:0.0} h' -f ($Seconds / 3600)
+}
+
+function Get-ScanNetworkDetails ($Raw, $Ctx) {
+    # Plain lines for the log: the outage list and the live test of NetDoctor, also when nothing was found.
+    $L = [Collections.Generic.List[string]]::new()
+    $out = @($Raw.Outages)
+    if ($out.Count) {
+        $L.Add(('Outages (no network connected), last {0} day(s):' -f [Math]::Min(30, $Ctx.Days)))
+        foreach ($o in $out) {
+            $to = if ($o.Ongoing) { 'still down' } else { '{0:HH:mm:ss}' -f [datetime]$o.To }
+            $L.Add(('  {0:yyyy-MM-dd HH:mm:ss} - {1,-10} {2,8}  {3}' -f [datetime]$o.From, $to, (Format-ScanDuration ([int]$o.Seconds)), $o.CauseText))
+        }
+    } else { $L.Add(('No outage in the last {0} day(s).' -f [Math]::Min(30, $Ctx.Days))) }
+    if ($Raw.Live) {
+        $fmt = { param($v) if ($null -eq $v) { 'not tested' } elseif ($v) { 'ok' } else { 'FAILED' } }
+        $L.Add('Live test:')
+        $L.Add(('  Adapter connected   {0}' -f (& $fmt $Raw.Live.AdapterUp)))
+        $L.Add(('  Usable address      {0}' -f (& $fmt $Raw.Live.HasAddress)))
+        $L.Add(('  Router answers      {0}' -f (& $fmt $Raw.Live.GatewayPing)))
+        $L.Add(('  Internet by address {0}' -f (& $fmt $Raw.Live.InternetPing)))
+        $L.Add(('  Names resolve       {0}' -f (& $fmt $Raw.Live.Dns)))
+        $L.Add(('  Windows web probe   {0}' -f (& $fmt $Raw.Live.Web)))
+    }
+    return $L.ToArray()
+}
+
 function Get-ScanModules ($Ctx) {
     # Order: quick modules first. Admin = $true needs an administrator window.
     $m = @(
@@ -473,7 +503,7 @@ function Get-ScanModules ($Ctx) {
         @{ Name = 'Battery';              Reader = 'Read-ScanBattery';   Analyser = 'Get-ScanBatteryFindings' }
     )
     if (!$Ctx.NoNetwork) { $m += @{ Name = 'Network setup'; Reader = 'Read-ScanNetSetup'; Analyser = 'Get-ScanNetSetupFindings' }
-                           $m += @{ Name = 'Network'; Reader = 'Read-ScanNetwork'; Analyser = 'Get-ScanNetworkFindings' } }
+                           $m += @{ Name = 'Network'; Reader = 'Read-ScanNetwork'; Analyser = 'Get-ScanNetworkFindings'; Details = 'Get-ScanNetworkDetails' } }
     $m += @{ Name = $(if ($Ctx.Quick) { 'System integrity (quick)' } else { 'System integrity (slow)' }); Reader = 'Read-ScanIntegrity'; Analyser = 'Get-ScanIntegrityFindings' }
     return $m
 }
@@ -483,6 +513,7 @@ function Invoke-ScanModules ($Ctx, [scriptblock]$Progress = {}) {
     $findings = [Collections.Generic.List[object]]::new()
     $notChecked = [Collections.Generic.List[string]]::new()
     $notApplicable = [Collections.Generic.List[string]]::new()
+    $details = [Collections.Generic.List[object]]::new()
     $modules = @(Get-ScanModules $Ctx)
     $i = 0
     foreach ($m in $modules) {
@@ -493,9 +524,10 @@ function Invoke-ScanModules ($Ctx, [scriptblock]$Progress = {}) {
             if ($null -eq $raw) { $notChecked.Add($m.Name); continue }
             if ($raw.PSObject.Properties['NotApplicable']) { $notApplicable.Add($m.Name); continue }   # e.g. no battery in a desktop
             foreach ($f in @(& $m.Analyser $raw $Ctx)) { $findings.Add($f) }
+            if ($m.Details) { $details.Add([pscustomobject]@{ Name = $m.Name; Lines = @(& $m.Details $raw $Ctx) }) }
         } catch { $notChecked.Add($m.Name) }
     }
-    return [pscustomobject]@{ Findings = $findings.ToArray(); NotChecked = $notChecked.ToArray(); NotApplicable = $notApplicable.ToArray(); Modules = $modules.Count }
+    return [pscustomobject]@{ Findings = $findings.ToArray(); NotChecked = $notChecked.ToArray(); NotApplicable = $notApplicable.ToArray(); Details = $details.ToArray(); Modules = $modules.Count }
 }
 
 function Get-ScanVerdict ($Findings) {
@@ -532,6 +564,11 @@ function Get-ScanReportLines ($Result, $Verdict, [int]$Days, [bool]$Quick, [bool
         & $add 'Not checked (no data, or administrator rights missing):' 'Yellow'
         foreach ($n in $Result.NotChecked) { & $add ('  - {0}' -f $n) }
         if (!$Admin) { & $add '  Use Start-DeepScan.cmd: it asks for administrator rights and gives the full picture.' }
+    }
+    foreach ($d in @($Result.Details)) {
+        & $add ''
+        & $add ('Details: {0}' -f $d.Name) 'Cyan'
+        foreach ($line in @($d.Lines)) { & $add ('  {0}' -f $line) }
     }
     if (@($Result.NotApplicable).Count) { & $add ''; & $add ('Not applicable on this PC: {0}' -f (@($Result.NotApplicable) -join ', ')) 'DarkGray' }
     return $L.ToArray()

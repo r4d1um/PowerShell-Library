@@ -22,6 +22,9 @@
     Folder for the log. Default: %LOCALAPPDATA%\NetDoctor. A new file per run.
 .PARAMETER NoOpen
     Do not open the folder of the new log in the Explorer.
+.PARAMETER NoLog
+    Do not write a log file and do not open the Explorer (used by DeepScan, which puts the
+    result into its own log).
 .PARAMETER NoLive
     Skip the live test (no ping, name lookup or web request is sent).
 .PARAMETER Json
@@ -42,9 +45,9 @@
 [CmdletBinding(SupportsShouldProcess)]
 param(
     [ValidateRange(1,30)][int]$Days = 3,
-    [string]$ReportDir, [switch]$Json, [switch]$PreflightOnly, [switch]$NoRollback, [switch]$NoOpen, [switch]$NoLive
+    [string]$ReportDir, [switch]$Json, [switch]$PreflightOnly, [switch]$NoRollback, [switch]$NoOpen, [switch]$NoLive, [switch]$NoLog
 )
-$script:Version = '1.0.0'
+$script:Version = '1.1.0'
 Import-Module (Join-Path $PSScriptRoot '../../modules/PCWatch.Core/PCWatch.Core.psd1') -ErrorAction Stop
 
 [Flags()] enum DoctorState {
@@ -343,7 +346,7 @@ function Get-NetReportLines ($Diagnosis, $Verdict, $Analysis, $Live, [int]$Days)
 }
 
 function Invoke-NetDoctor {
-    param($Days, $ReportDir, $Json, $PreflightOnly, $NoOpen = $false, $NoLive = $false)
+    param($Days, $ReportDir, $Json, $PreflightOnly, $NoOpen = $false, $NoLive = $false, $NoLog = $false)
     $windows = Test-PCWatchWindows
     $state = @{ Done = $false }
     $checks = @(
@@ -389,7 +392,7 @@ function Invoke-NetDoctor {
     $verdict = Get-NetVerdict $diagnosis
     $exit = $ctx.ExitCode
     if (!$exit -and !$only -and $verdict -ne 'HEALTHY') { $exit = 40 }
-    if ($state.Done) {
+    if ($state.Done -and !$NoLog) {
         $lines = @(Get-NetReportLines $diagnosis $verdict $analysis $live $Days)
         try {
             if (!$ReportDir) { $ReportDir = Join-Path $env:LOCALAPPDATA 'NetDoctor' }
@@ -407,7 +410,7 @@ function Invoke-NetDoctor {
         [ordered]@{
             Version = $script:Version; PreflightOnly = [bool]$only; ExitCode = $exit; Mask = [long]$ctx.State; Verdict = $verdict
             Diagnosis = @($diagnosis | ForEach-Object { [ordered]@{ Level = $_.Level; Title = $_.Title; Actions = $_.Actions } })
-            Outages = $(if ($analysis) { @($analysis.Outages | ForEach-Object { [ordered]@{ From = $_.From.ToString('s'); To = $_.To.ToString('s'); Seconds = $_.Seconds; Ongoing = $_.Ongoing; Cause = $_.Cause } }) } else { @() })
+            Outages = $(if ($analysis) { @($analysis.Outages | ForEach-Object { [ordered]@{ From = $_.From.ToString('s'); To = $_.To.ToString('s'); Seconds = $_.Seconds; Ongoing = $_.Ongoing; Cause = $_.Cause; CauseText = $script:Causes[$_.Cause] } }) } else { @() })
             Live = $live; Log = $logPath
         } | ConvertTo-Json -Depth 8
     }
@@ -426,6 +429,6 @@ function Invoke-NetDoctor {
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
-    Invoke-NetDoctor $Days $ReportDir $Json $PreflightOnly $NoOpen $NoLive
+    Invoke-NetDoctor $Days $ReportDir $Json $PreflightOnly $NoOpen $NoLive $NoLog
     exit $script:DoctorExit
 }

@@ -18,7 +18,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 ```
 
 `-Days` sets how much history to read (1-30, default 3). `-NoOpen` keeps the Explorer
-closed, `-NoLive` skips the live test, `-Json` prints one JSON object instead of the screen.
+closed, `-NoLog` writes no log and opens nothing (DeepScan uses it), `-NoLive` skips the live test, `-Json` prints one JSON object instead of the screen.
 An administrator window is not needed, but a few logs may only be readable with it.
 
 ## What you get
