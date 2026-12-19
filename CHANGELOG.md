@@ -6,6 +6,10 @@ a script's version is `$script:Version` at the top of the script, the module's v
 
 ## PowerShell-Library
 
+### 2.7.0 - 2026-12-19
+
+- DeepScan 1.3.0: six new modules (stability index, CPU throttling, security details, autostart entries, file system, age and support).
+
 ### 2.6.0 - 2026-12-19
 
 - DeepScan 1.2.0: the outage list and live test of NetDoctor are part of the DeepScan log ("Details: Network"), also without findings. NetDoctor 1.1.0: new -NoLog, CauseText in the JSON.
@@ -91,6 +95,11 @@ a script's version is `$script:Version` at the top of the script, the module's v
   tests, version inventory and SHA-256 checksums.
 
 ## DeepScan
+
+### 1.3.0 - 2026-12-19
+
+- New modules: Stability index (reliability index per day), CPU throttling (event 37, ACPI temperature), Security details (Defender detections and exclusions, RDP, guest, passwords, shares), Autostart entries (missing or risky targets), File system (dirty bit, read-only chkdsk scan, TRIM, BitLocker, power-on hours), Age and support (Windows build support end, BIOS, old and unsigned drivers).
+- The throttling warning is no longer repeated as a noisy event source.
 
 ### 1.2.0 - 2026-12-19
 

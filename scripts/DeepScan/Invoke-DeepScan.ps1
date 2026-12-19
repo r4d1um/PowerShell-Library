@@ -18,6 +18,12 @@
       Updates    last installed update, pending restart, update service
       Security   Defender, firewall, UAC, SMBv1, Secure Boot, activation
       Battery    wear of the battery (laptops)
+      Stability  Windows reliability index per day (1 to 10) and its low days
+      CPU        throttling events (firmware or heat limit the processor), ACPI temperature
+      Security   details: Defender detections and exclusions, RDP, guest, accounts without a password, shares
+      Autostart  Run-key and Startup-folder entries that point to nothing or to Temp / Downloads
+      File system  dirty bit, read-only chkdsk scan, TRIM, BitLocker, disk power-on hours
+      Age        Windows build past its support end, old BIOS, old graphics/network drivers, unsigned drivers
       Net setup  per adapter: connection, self-assigned (169.254) address, DHCP, lease, gateway, DNS
                  servers (set by hand, answering), Wi-Fi signal, DHCP client errors
       Network    the NetDoctor analysis (outages, DNS, live test)
@@ -57,7 +63,7 @@ param(
     [ValidateRange(1,90)][int]$Days = 14,
     [string]$ReportDir, [switch]$Quick, [switch]$NoNetwork, [switch]$Json, [switch]$PreflightOnly, [switch]$NoRollback, [switch]$NoOpen
 )
-$script:Version = '1.2.0'
+$script:Version = '1.3.0'
 Import-Module (Join-Path $PSScriptRoot '../../modules/PCWatch.Core/PCWatch.Core.psd1') -ErrorAction Stop
 
 [Flags()] enum ScanState {
@@ -238,6 +244,136 @@ function Read-ScanBattery ($Ctx) {
     } catch { return $null }
 }
 
+function Read-ScanStability ($Ctx) {
+    # Reliability Monitor: one stability index (1 to 10) per day, averaged. $null when Windows holds none.
+    try {
+        $m = @(Get-CimInstance Win32_ReliabilityStabilityMetrics -ErrorAction Stop | Where-Object { $_.TimeGenerated -ge $Ctx.Since })
+    } catch { return $null }
+    if (!$m.Count) { return $null }
+    $days = @($m | Group-Object { ([datetime]$_.TimeGenerated).Date } | Sort-Object { [datetime]$_.Name } | ForEach-Object {
+        [pscustomobject]@{ Day = [datetime]$_.Name; Index = [math]::Round((($_.Group | Measure-Object SystemStabilityIndex -Average).Average), 1) } })
+    return [pscustomobject]@{ Days = $days }
+}
+
+function Read-ScanCpu ($Ctx) {
+    $ev = Read-ScanLog 'System' $Ctx.Since @(1, 2, 3)
+    $temp = $null
+    try {
+        $z = @(Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction Stop)
+        if ($z.Count) { $temp = [int][math]::Round((($z | Measure-Object CurrentTemperature -Maximum).Maximum) / 10 - 273.15) }
+    } catch { $temp = $null }
+    if ($null -eq $ev -and $null -eq $temp) { return $null }
+    return [pscustomobject]@{ Throttle = @(@($ev) | Where-Object { $_.Provider -eq 'Microsoft-Windows-Kernel-Processor-Power' -and $_.Id -eq 37 }).Count; TempC = $temp }
+}
+
+function Read-ScanSecurityDetails ($Ctx) {
+    $r = [ordered]@{ Threats = $null; ThreatNames = @(); Exclusions = $null; RiskyExclusions = 0; RdpOn = $null; RdpNoNla = $null; GuestOn = $null; NoPassword = $null; Shares = $null }
+    try {
+        $r.Threats = @(Get-MpThreatDetection -ErrorAction Stop | Where-Object { $_.InitialDetectionTime -ge $Ctx.Since }).Count
+        if ($r.Threats) { $r.ThreatNames = @(Get-MpThreat -ErrorAction SilentlyContinue | Select-Object -First 5 -ExpandProperty ThreatName) }
+        $mp = Get-MpPreference -ErrorAction Stop
+        $ex = @(@($mp.ExclusionPath) + @($mp.ExclusionProcess) + @($mp.ExclusionExtension) | Where-Object { $_ })
+        $r.Exclusions = $ex.Count
+        $r.RiskyExclusions = @(@($mp.ExclusionPath) | Where-Object { $_ -and (Test-ScanRiskyPath ([string]$_)) }).Count
+    } catch { Write-Verbose 'no Defender data' }
+    try {
+        $ts = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server' -ErrorAction Stop
+        $r.RdpOn = ([int]$ts.fDenyTSConnections -eq 0)
+        $wd = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -ErrorAction SilentlyContinue
+        if ($wd -and $wd.PSObject.Properties['UserAuthentication']) { $r.RdpNoNla = ([int]$wd.UserAuthentication -eq 0) }
+    } catch { Write-Verbose 'no RDP data' }
+    try {
+        $users = @(Get-LocalUser -ErrorAction Stop)
+        $r.GuestOn = [bool](@($users | Where-Object { $_.SID.Value -like '*-501' -and $_.Enabled }).Count)
+        $r.NoPassword = @($users | Where-Object { $_.Enabled -and $_.PasswordRequired -eq $false }).Count
+    } catch { Write-Verbose 'no local users' }
+    try { $r.Shares = @(Get-SmbShare -ErrorAction Stop | Where-Object { !$_.Special } | ForEach-Object { [string]$_.Name }) } catch { Write-Verbose 'no shares' }
+    if ($null -eq $r.Threats -and $null -eq $r.RdpOn -and $null -eq $r.NoPassword -and $null -eq $r.Shares) { return $null }
+    return [pscustomobject]$r
+}
+
+function Read-ScanAutostart ($Ctx) {
+    $entries = [Collections.Generic.List[object]]::new()
+    $keys = @(@{ Path = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'; Where = 'HKLM' }
+              @{ Path = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run'; Where = 'HKLM' }
+              @{ Path = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'; Where = 'HKCU' })
+    $read = $false
+    foreach ($k in $keys) {
+        $item = Get-ItemProperty -LiteralPath $k.Path -ErrorAction SilentlyContinue
+        if (!$item) { continue }
+        $read = $true
+        foreach ($prop in $item.PSObject.Properties) {
+            if ($prop.Name -like 'PS*' -or !($prop.Value -is [string])) { continue }
+            $path = Get-ScanExePath ([string]$prop.Value)
+            if (!$path) { continue }
+            $entries.Add([pscustomobject]@{ Name = [string]$prop.Name; Where = $k.Where; Exists = (Test-Path -LiteralPath $path); Risky = (Test-ScanRiskyPath $path) })
+        }
+    }
+    foreach ($dir in @([Environment]::GetFolderPath('CommonStartup'), [Environment]::GetFolderPath('Startup'))) {
+        if (!$dir -or !(Test-Path -LiteralPath $dir)) { continue }
+        $read = $true
+        foreach ($f in @(Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.exe', '.bat', '.cmd', '.vbs', '.js', '.ps1' })) {
+            $entries.Add([pscustomobject]@{ Name = [string]$f.Name; Where = 'Startup folder'; Exists = $true; Risky = $true })
+        }
+    }
+    if (!$read) { return $null }
+    return [pscustomobject]@{ Entries = $entries.ToArray() }
+}
+
+function Get-ScanTrimState ([string]$Text) {
+    # "DisableDeleteNotify = 0" means TRIM is on. $null when the text has no such line.
+    if ([string]$Text -match 'DisableDeleteNotify\s*=\s*(\d)') { return ([int]$Matches[1] -eq 0) }
+    return $null
+}
+
+function Read-ScanFileSystem ($Ctx) {
+    $admin = Test-PCWatchAdmin
+    $vols = @()
+    try {
+        $vols = @(Get-Volume -ErrorAction Stop | Where-Object { $_.DriveLetter -and $_.DriveType -eq 'Fixed' } | ForEach-Object {
+            $l = [string]$_.DriveLetter
+            $dirty = $null
+            try { $dirty = [bool](Get-CimInstance Win32_Volume -Filter ("DriveLetter='{0}:'" -f $l) -ErrorAction Stop).DirtyBitSet } catch { $dirty = $null }
+            $scan = $null
+            if (!$Ctx.Quick -and $admin) { try { $scan = [string](Repair-Volume -DriveLetter $l -Scan -ErrorAction Stop) } catch { $scan = $null } }
+            [pscustomobject]@{ Letter = $l; Dirty = $dirty; Scan = $scan } })
+    } catch { return $null }
+    $hasSsd = $false
+    $hours = @()
+    try {
+        foreach ($d in @(Get-PhysicalDisk -ErrorAction Stop)) {
+            if ([string]$d.MediaType -eq 'SSD') { $hasSsd = $true }
+            $rel = $null
+            try { $rel = Get-StorageReliabilityCounter -PhysicalDisk $d -ErrorAction Stop } catch { $rel = $null }
+            if ($rel -and $rel.PowerOnHours) { $hours += [pscustomobject]@{ Name = [string]$d.FriendlyName; Hours = [int]$rel.PowerOnHours } }
+        }
+    } catch { Write-Verbose 'no disk counters' }
+    $trim = $null
+    try { $trim = Get-ScanTrimState ((& fsutil.exe behavior query DisableDeleteNotify 2>$null) | Out-String) } catch { $trim = $null }
+    $bl = $null
+    if (Get-Command Get-BitLockerVolume -ErrorAction SilentlyContinue) {
+        try { $bl = [string](Get-BitLockerVolume -MountPoint $env:SystemDrive -ErrorAction Stop).ProtectionStatus } catch { $bl = $null }
+    }
+    return [pscustomobject]@{ Volumes = $vols; HasSsd = $hasSsd; Trim = $trim; PowerOn = $hours; SystemDriveProtection = $bl; ScanRan = (!$Ctx.Quick -and $admin) }
+}
+
+function Read-ScanAge ($Ctx) {
+    try {
+        $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
+        $build = [int]$os.BuildNumber
+        $business = ([string]$os.Caption -match 'Enterprise|Education')
+    } catch { return $null }
+    $bios = $null
+    try { $bios = [int]((Get-Date) - [datetime](Get-CimInstance Win32_BIOS -ErrorAction Stop).ReleaseDate).TotalDays } catch { $bios = $null }
+    $drivers = @()
+    try {
+        $drivers = @(Get-CimInstance Win32_PnPSignedDriver -ErrorAction Stop | Where-Object { $_.DeviceName } | ForEach-Object {
+            [pscustomobject]@{ Class = [string]$_.DeviceClass; Name = [string]$_.DeviceName; Provider = [string]$_.DriverProviderName
+                AgeDays = $(if ($_.DriverDate) { [int]((Get-Date) - [datetime]$_.DriverDate).TotalDays } else { $null }); Signed = [bool]$_.IsSigned } })
+    } catch { $drivers = @() }
+    return [pscustomobject]@{ Build = $build; Business = $business; BiosAgeDays = $bios; Drivers = $drivers }
+}
+
 function Test-ScanDnsServer ([string]$Server) {
     try { $null = Resolve-DnsName -Name $script:ProbeHost -Server $Server -DnsOnly -QuickTimeout -ErrorAction Stop; return $true } catch { return $false }
 }
@@ -332,7 +468,8 @@ function Get-ScanEventFindings ($Raw, $Ctx) {
     if ($scm.Count) { $out.Add((New-ScanFinding 'Events' 'HINT' ('{0} service failure(s): {1}.' -f $scm.Count, (Format-ScanTop ($scm | Group-Object Data0))) @('A service that fails repeatedly belongs to a broken program or driver: repair or uninstall it.'))) }
     $crash = @($app | Where-Object { $_.Provider -in 'Application Error', 'Application Hang' -and $_.Id -in 1000, 1002 } | Group-Object Data0 | Where-Object Count -ge 3)
     if ($crash.Count) { $out.Add((New-ScanFinding 'Events' 'HINT' ('Programs that crashed or hung at least 3 times in {0} days: {1}.' -f $d, (Format-ScanTop $crash)) @('Update or reinstall them; run the integrity scan if many different programs crash.'))) }
-    $known = @($disk + $whea + $bsod + $power + $gpu + $mem + $scm)
+    $cpu = @($sys | Where-Object { $_.Provider -eq 'Microsoft-Windows-Kernel-Processor-Power' -and $_.Id -eq 37 })   # reported by the CPU module
+    $known = @($disk + $whea + $bsod + $power + $gpu + $mem + $scm + $cpu)
     $noisy = @($sys | Where-Object { $_ -notin $known } | Group-Object Provider | Where-Object Count -ge 50)
     if ($noisy.Count) { $out.Add((New-ScanFinding 'Events' 'HINT' ('Event sources with 50 or more warnings or errors: {0}.' -f (Format-ScanTop $noisy 3)) @('Look at the newest of these events in the Event Viewer (Windows Logs > System).'))) }
     return $out.ToArray()
@@ -425,6 +562,113 @@ function Get-ScanBatteryFindings ($Raw, $Ctx) {
     return @()
 }
 
+function Get-ScanExePath ([string]$Value) {
+    # The program a Run-key value starts: quoted path, or up to the first program extension.
+    $v = [Environment]::ExpandEnvironmentVariables($Value.Trim())
+    if (!$v) { return $null }
+    $path = ($v -split '\s+')[0]
+    if ($v.StartsWith('"')) { $e = $v.IndexOf('"', 1); if ($e -gt 1) { $path = $v.Substring(1, $e - 1) } }
+    elseif ($path -match '[\\/]' -and $v -match '(?i)^(.+?\.(exe|bat|cmd|com|ps1|vbs|js))(\s|$)') { $path = $Matches[1] }
+    # A bare command (cmd, rundll32 ...) has no file to look for: not judged.
+    if ($path -notmatch '[\\/]') { return $null }
+    return $path
+}
+
+function Test-ScanRiskyPath ([string]$Path) {
+    # Folders legitimate software does not start from: Temp, Downloads, Public, a whole drive.
+    return [bool]($Path -match '(?i)\\(Temp|Downloads)(\\|$)|\\Users\\Public(\\|$)|\\AppData\\Local\\Temp(\\|$)|^[A-Za-z]:\\?$')
+}
+
+# End of regular security updates per Windows build, Home and Pro editions (Microsoft lifecycle
+# pages, checked 2026-12-19). Enterprise and Education run longer and are not judged. Add a line
+# when a new build appears; an unknown build is never reported.
+$script:BuildSupport = @{
+    19045 = @{ Name = 'Windows 10 22H2'; End = '2025-10-14' }
+    22621 = @{ Name = 'Windows 11 22H2'; End = '2024-10-08' }
+    22631 = @{ Name = 'Windows 11 23H2'; End = '2025-11-11' }
+    26100 = @{ Name = 'Windows 11 24H2'; End = '2026-10-13' }
+    26200 = @{ Name = 'Windows 11 25H2'; End = '2027-10-13' }
+}
+
+function Get-ScanStabilityFindings ($Raw, $Ctx) {
+    $days = @($Raw.Days)
+    if (!$days.Count) { return @() }
+    $avg = [math]::Round((($days | Measure-Object Index -Average).Average), 1)
+    $low = @($days | Where-Object { $_.Index -lt 5 })
+    $worst = ($days | Measure-Object Index -Minimum).Minimum
+    if ($avg -lt 5) { return @(New-ScanFinding 'Stability' 'PROBLEM' ('The Windows reliability index averages {0} of 10 over {1} day(s) (below 5 means an unstable system).' -f $avg, $days.Count) @('Open Reliability Monitor (perfmon /rel) and look at the red crosses: they name the failing program or driver.')) }
+    if ($low.Count) {
+        $dates = (@($low | Select-Object -Last 5 | ForEach-Object { '{0:yyyy-MM-dd} ({1})' -f $_.Day, $_.Index })) -join ', '
+        return @(New-ScanFinding 'Stability' 'HINT' ('{0} day(s) with a reliability index below 5 (worst {1}): {2}.' -f $low.Count, $worst, $dates) @('Look at those days in Reliability Monitor (perfmon /rel).'))
+    }
+    return @()
+}
+
+function Get-ScanCpuFindings ($Raw, $Ctx) {
+    $out = [Collections.Generic.List[object]]::new()
+    if ($Raw.Throttle -ge 5) { $out.Add((New-ScanFinding 'CPU' 'HINT' ('The processor was slowed down by firmware or heat {0} time(s) in {1} days (Kernel-Processor-Power event 37).' -f $Raw.Throttle, $Ctx.Days) @('Clean the cooler and fans, check the power plan and the BIOS power limits; on a laptop check the charger.'))) }
+    if ($null -ne $Raw.TempC -and $Raw.TempC -ge 85) { $out.Add((New-ScanFinding 'CPU' 'PROBLEM' ('The ACPI thermal zone reads {0} C.' -f $Raw.TempC) @('Check fans and cooler right now.'))) }
+    elseif ($null -ne $Raw.TempC -and $Raw.TempC -ge 75) { $out.Add((New-ScanFinding 'CPU' 'HINT' ('The ACPI thermal zone reads {0} C.' -f $Raw.TempC) @('Check airflow; run again at idle to compare.'))) }
+    return $out.ToArray()
+}
+
+function Get-ScanSecurityDetailFindings ($Raw, $Ctx) {
+    $out = [Collections.Generic.List[object]]::new()
+    if ($Raw.Threats -gt 0) { $out.Add((New-ScanFinding 'Security' 'PROBLEM' ('Defender detected {0} threat(s) in {1} days{2}.' -f $Raw.Threats, $Ctx.Days, $(if (@($Raw.ThreatNames).Count) { ': ' + (@($Raw.ThreatNames) -join ', ') } else { '' })) @('Windows Security > Protection history: check each is removed; run a full scan.'))) }
+    if ($Raw.RiskyExclusions -gt 0) { $out.Add((New-ScanFinding 'Security' 'PROBLEM' ('{0} Defender exclusion(s) cover Temp, Downloads or a whole drive.' -f $Raw.RiskyExclusions) @('Remove them unless you set them yourself: malware adds such exclusions to hide.'))) }
+    elseif ($Raw.Exclusions -gt 0) { $out.Add((New-ScanFinding 'Security' 'HINT' ('Defender has {0} exclusion(s).' -f $Raw.Exclusions) @('Check in Windows Security > Virus protection settings > Exclusions that you know all of them.'))) }
+    if ($Raw.RdpOn -and $Raw.RdpNoNla) { $out.Add((New-ScanFinding 'Security' 'PROBLEM' 'Remote Desktop is on without network level authentication.' @('Switch it off, or require network level authentication in the Remote Desktop settings.'))) }
+    elseif ($Raw.RdpOn) { $out.Add((New-ScanFinding 'Security' 'HINT' 'Remote Desktop is switched on.' @('Switch it off if you do not use it (Settings > System > Remote Desktop).'))) }
+    if ($Raw.GuestOn) { $out.Add((New-ScanFinding 'Security' 'PROBLEM' 'The guest account is enabled.' @('Disable it: net user guest /active:no (use the account name of your Windows language).'))) }
+    if ($Raw.NoPassword -gt 0) { $out.Add((New-ScanFinding 'Security' 'HINT' ('{0} enabled local account(s) need no password.' -f $Raw.NoPassword) @('Set a password, or disable the account.'))) }
+    if ($Raw.Shares -and @($Raw.Shares).Count) { $out.Add((New-ScanFinding 'Security' 'HINT' ('{0} network share(s) are offered: {1}.' -f @($Raw.Shares).Count, (@($Raw.Shares | Select-Object -First 6) -join ', ')) @('Remove shares you no longer need (Computer Management > Shared Folders).'))) }
+    return $out.ToArray()
+}
+
+function Get-ScanAutostartFindings ($Raw, $Ctx) {
+    $out = [Collections.Generic.List[object]]::new()
+    $risky = @($Raw.Entries | Where-Object { $_.Exists -and $_.Risky })
+    $missing = @($Raw.Entries | Where-Object { !$_.Exists })
+    if ($risky.Count) { $out.Add((New-ScanFinding 'Autostart' 'PROBLEM' ('{0} start-up entr(y/ies) start from Temp, Downloads, Public or a script in the Startup folder: {1}.' -f $risky.Count, (@($risky | Select-Object -First 6 | ForEach-Object { $_.Name }) -join ', ')) @('Typical for malware or a half-finished installation. Check the file and remove the entry if you do not know it (Task Manager > Start-up, or Autoruns).'))) }
+    if ($missing.Count) { $out.Add((New-ScanFinding 'Autostart' 'HINT' ('{0} start-up entr(y/ies) point to a program that no longer exists: {1}.' -f $missing.Count, (@($missing | Select-Object -First 6 | ForEach-Object { $_.Name }) -join ', ')) @('Leftovers of uninstalled programs: delete the entry (Autoruns, or the Run key in the registry).'))) }
+    return $out.ToArray()
+}
+
+function Get-ScanFileSystemFindings ($Raw, $Ctx) {
+    $out = [Collections.Generic.List[object]]::new()
+    foreach ($v in @($Raw.Volumes)) {
+        if ($v.Dirty -eq $true) { $out.Add((New-ScanFinding 'File system' 'PROBLEM' ('Drive {0}: is marked dirty (Windows found file system errors and will check it).' -f $v.Letter) @('Restart so Windows can run the check, or run chkdsk {0}: /f in an administrator window.' -f $v.Letter))) }
+        if ($v.Scan -and $v.Scan -ne 'NoErrorsFound') { $out.Add((New-ScanFinding 'File system' 'PROBLEM' ('The read-only check of drive {0}: reports "{1}".' -f $v.Letter, $v.Scan) @('Run chkdsk {0}: /f in an administrator window and back up first.' -f $v.Letter))) }
+    }
+    if ($Raw.HasSsd -and $Raw.Trim -eq $false) { $out.Add((New-ScanFinding 'File system' 'HINT' 'TRIM is off although the PC has an SSD.' @('Switch it on: fsutil behavior set DisableDeleteNotify 0 (administrator window).'))) }
+    foreach ($h in @($Raw.PowerOn | Where-Object { $_.Hours -ge 35000 })) {
+        $out.Add((New-ScanFinding 'File system' 'HINT' ('Disk "{0}" has run {1} hours (about {2} years).' -f $h.Name, $h.Hours, [math]::Round($h.Hours / 8760, 1)) @('Keep a current backup and plan the replacement.')))
+    }
+    if ($Raw.SystemDriveProtection -eq 'Off') { $out.Add((New-ScanFinding 'File system' 'HINT' 'The system drive is not encrypted (BitLocker is off).' @('Switch BitLocker or device encryption on if the PC can be lost or stolen; keep the recovery key.'))) }
+    return $out.ToArray()
+}
+
+function Get-ScanAgeFindings ($Raw, $Ctx) {
+    $out = [Collections.Generic.List[object]]::new()
+    $sup = $null
+    if ($Raw.Build -in $script:BuildSupport.Keys) { $sup = $script:BuildSupport[[int]$Raw.Build] }
+    if (!$Raw.Business) {
+        if ($sup) {
+            $end = [datetime]::ParseExact($sup.End, 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+            $left = [int]($end - (Get-Date).Date).TotalDays
+            if ($left -lt 0) { $out.Add((New-ScanFinding 'Age' 'PROBLEM' ('{0} (Home/Pro) no longer gets security updates since {1}.' -f $sup.Name, $sup.End) @('Upgrade to a newer Windows version (Settings > Windows Update).'))) }
+            elseif ($left -le 90) { $out.Add((New-ScanFinding 'Age' 'HINT' ('{0} (Home/Pro) gets security updates only until {1} ({2} days).' -f $sup.Name, $sup.End, $left) @('Plan the upgrade to a newer Windows version.'))) }
+        }
+        elseif ($Raw.Build -lt 19045) { $out.Add((New-ScanFinding 'Age' 'PROBLEM' ('Windows build {0} is out of support.' -f $Raw.Build) @('Upgrade Windows.'))) }
+    }
+    if ($null -ne $Raw.BiosAgeDays -and $Raw.BiosAgeDays -ge 1460) { $out.Add((New-ScanFinding 'Age' 'HINT' ('The BIOS/UEFI is {0} years old.' -f [math]::Floor($Raw.BiosAgeDays / 365)) @('Look on the board or PC maker support page for a BIOS update (security and CPU fixes); read its notes first.'))) }
+    $old = @(@($Raw.Drivers) | Where-Object { $_.AgeDays -ge 1095 -and $_.Provider -and $_.Provider -notlike 'Microsoft*' -and $_.Class -in 'DISPLAY', 'NET' })
+    if ($old.Count) { $out.Add((New-ScanFinding 'Age' 'HINT' ('{0} graphics or network driver(s) are over 3 years old: {1}.' -f $old.Count, (@($old | Select-Object -First 4 | ForEach-Object { '{0} ({1}y)' -f $_.Name, [math]::Floor($_.AgeDays / 365) }) -join ', ')) @('Update them from the maker (Intel, AMD, NVIDIA, Realtek ...) or Windows Update > Optional updates.'))) }
+    $unsigned = @(@($Raw.Drivers) | Where-Object { !$_.Signed })
+    if ($unsigned.Count) { $out.Add((New-ScanFinding 'Age' 'HINT' ('{0} unsigned driver(s): {1}.' -f $unsigned.Count, (@($unsigned | Select-Object -First 5 | ForEach-Object { $_.Name }) -join ', ')) @('Replace them with signed drivers from the maker; unsigned ones can crash or hide malware.'))) }
+    return $out.ToArray()
+}
+
 function Get-ScanNetSetupFindings ($Raw, $Ctx) {
     $out = [Collections.Generic.List[object]]::new()
     $adapters = @($Raw.Adapters)
@@ -501,6 +745,12 @@ function Get-ScanModules ($Ctx) {
         @{ Name = 'Updates';              Reader = 'Read-ScanUpdates';   Analyser = 'Get-ScanUpdateFindings' }
         @{ Name = 'Security';             Reader = 'Read-ScanSecurity';  Analyser = 'Get-ScanSecurityFindings' }
         @{ Name = 'Battery';              Reader = 'Read-ScanBattery';   Analyser = 'Get-ScanBatteryFindings' }
+        @{ Name = 'Stability index';      Reader = 'Read-ScanStability'; Analyser = 'Get-ScanStabilityFindings' }
+        @{ Name = 'CPU throttling';       Reader = 'Read-ScanCpu';       Analyser = 'Get-ScanCpuFindings' }
+        @{ Name = 'Security details';     Reader = 'Read-ScanSecurityDetails'; Analyser = 'Get-ScanSecurityDetailFindings' }
+        @{ Name = 'Autostart entries';    Reader = 'Read-ScanAutostart'; Analyser = 'Get-ScanAutostartFindings' }
+        @{ Name = 'Age and support';      Reader = 'Read-ScanAge';       Analyser = 'Get-ScanAgeFindings' }
+        @{ Name = 'File system';          Reader = 'Read-ScanFileSystem'; Analyser = 'Get-ScanFileSystemFindings' }
     )
     if (!$Ctx.NoNetwork) { $m += @{ Name = 'Network setup'; Reader = 'Read-ScanNetSetup'; Analyser = 'Get-ScanNetSetupFindings' }
                            $m += @{ Name = 'Network'; Reader = 'Read-ScanNetwork'; Analyser = 'Get-ScanNetworkFindings'; Details = 'Get-ScanNetworkDetails' } }

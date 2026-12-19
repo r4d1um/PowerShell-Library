@@ -39,6 +39,12 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 | Updates | last installed update, pending restart, disabled update service |
 | Security | Defender real-time protection and signatures, firewall, UAC, SMBv1, Secure Boot, activation |
 | Battery | wear of the battery (laptops) |
+| Stability | the Windows reliability index per day (1 to 10): low average or single bad days |
+| CPU | processor throttling events (firmware or heat), ACPI temperature |
+| Security details | Defender detections and exclusions (risky ones: Temp, Downloads, whole drive), Remote Desktop (with or without network level authentication), guest account, accounts without a password, network shares |
+| Autostart | Run-key and Startup-folder entries that point to nothing, to Temp / Downloads / Public, or are scripts in the Startup folder |
+| File system | dirty bit, read-only chkdsk scan (not with `-Quick`, needs administrator), TRIM on SSDs, BitLocker on the system drive, disk power-on hours |
+| Age | Windows build past its support end (Home/Pro, table in the script), BIOS older than 4 years, graphics and network drivers older than 3 years, unsigned drivers |
 | Net setup | per adapter: connection, self-assigned 169.254 address, DHCP on/off, expired lease, default gateway, DNS servers (none, dead, set by hand), weak Wi-Fi signal, DHCP client warnings and errors |
 | Network | the [NetDoctor](../NetDoctor/) analysis (outages with causes, DNS, live test). Its outage list and live test are copied into the DeepScan log as "Details: Network", also when nothing was found, so one file is enough. NetDoctor runs without a log of its own. |
 
@@ -49,6 +55,10 @@ never counted as healthy. A value Windows does not report is silent, not a findi
 The log `DeepScan-<date>-<time>-<id>.log` is in `%LOCALAPPDATA%\DeepScan`, a new file per run. It
 holds counts, device, service and program names and times; no user names, addresses or
 paths. Look at it before sending it to someone.
+
+The support end dates of the Windows builds are a table in the script (`$script:BuildSupport`,
+taken from Microsoft's lifecycle pages). A build that is not in the table is never reported;
+add a line when a new build appears.
 
 ## Exit codes
 
