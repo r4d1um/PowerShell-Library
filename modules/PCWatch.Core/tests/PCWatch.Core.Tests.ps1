@@ -653,8 +653,9 @@ Describe 'Lockdown with real NTFS ACLs' -Skip:(-not $script:RealAcl) {
         InModuleScope PCWatch.Core -Parameters @{ D = $script:dir } {
             param($D)
             Set-PCWatchLockdown $D
+            (Get-PCWatchAclProblem $D $script:WriteBits -RequireProtected) | Should -BeNullOrEmpty
             Test-PCWatchLockdown $D | Should -BeTrue
-            @(Test-PCWatchCodeTree $D).Count | Should -Be 0
+            ((Test-PCWatchCodeTree $D) -join '; ') | Should -BeNullOrEmpty
         }
     }
     It 'upgrade: old content that users could change is taken back' {
@@ -666,7 +667,7 @@ Describe 'Lockdown with real NTFS ACLs' -Skip:(-not $script:RealAcl) {
             param($D)
             @(Test-PCWatchCodeTree $D).Count | Should -BeGreaterThan 0       # the sanity check sees the open permission
             Set-PCWatchLockdown $D
-            @(Test-PCWatchCodeTree $D).Count | Should -Be 0
+            ((Test-PCWatchCodeTree $D) -join '; ') | Should -BeNullOrEmpty
             Test-PCWatchLockdown $D | Should -BeTrue
         }
     }
