@@ -6,6 +6,10 @@ a script's version is `$script:Version` at the top of the script, the module's v
 
 ## PowerShell-Library
 
+### 1.9.0 - 2026-12-19
+
+- New script SleepWatch 1.0.0: checks whether PC sleep makes Acronis backups fail, with an undoable repair. README table: BackupWatch has its own row again.
+
 ### 1.8.0 - 2026-12-19
 
 - BackupDoctor 1.3.0, BackupWatch 1.4.0, AcronisLogWatch 1.1.0: open the Explorer with the new report selected.
@@ -50,6 +54,12 @@ a script's version is `$script:Version` at the top of the script, the module's v
 
 - First combined ZIP with all nine scripts, PCWatch.Core, documentation,
   tests, version inventory and SHA-256 checksums.
+
+## SleepWatch
+
+### 1.0.0 - 2026-12-19
+
+- First release: compares Windows power events with the Acronis backup runs (asleep, after wake, cut off by sleep, standby, awake), reads the sleep settings, explains the result and offers a separate -Repair (Start-SleepWatch-Repair.cmd) with plan, question and undo.
 
 ## BackupDoctor
 
