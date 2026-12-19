@@ -37,6 +37,9 @@ completed run does not prove that a restore works; test that separately.
 Exit codes: 0 healthy, 10 log folder missing, 40 review the findings. Mask bits: log folder
 1, runs found 2, recent success 4, no failed or interrupted runs 8.
 
+After a report was written, the Explorer opens with it selected (`-NoOpen` switches that off;
+never with `-Json`).
+
 ## Privacy
 
 Console and the optional report hold fixed labels, relative days and counts only: no paths,

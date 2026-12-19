@@ -29,6 +29,7 @@ because then a wrong name lookup shows up). `-Server`, `-Share` and `-IPv4` skip
   with what to do: NAS asleep or unreachable, name lookup failing while the address works,
   wrong or changed address, wrong sign-in data, full destination, PC asleep during the
   backup, stopped Acronis services, no recent successful backup.
+- The Explorer opens with the new report selected (switch off with `-NoOpen`).
 - A report in `%LOCALAPPDATA%\BackupDoctor`, a new file per run. It holds fixed labels,
   counts and the diagnosis only: no names, addresses, paths or timestamps. The file is
   yours; send it to whoever helps you.

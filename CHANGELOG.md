@@ -6,6 +6,10 @@ a script's version is `$script:Version` at the top of the script, the module's v
 
 ## PowerShell-Library
 
+### 1.8.0 - 2026-12-19
+
+- BackupDoctor 1.3.0, BackupWatch 1.4.0, AcronisLogWatch 1.1.0: open the Explorer with the new report selected.
+
 ### 1.7.1 - 2026-12-19
 
 - BackupDoctor 1.2.1: fix a PSScriptAnalyzer finding that blocked the 1.7.0 release (1.7.0 was never published; its changes ship in 1.7.1).
@@ -49,6 +53,10 @@ a script's version is `$script:Version` at the top of the script, the module's v
 
 ## BackupDoctor
 
+### 1.3.0 - 2026-12-19
+
+- After the report was written, open the Explorer with it selected; -NoOpen switches it off.
+
 ### 1.2.1 - 2026-12-19
 
 - Rename a parameter that shadowed the automatic variable Event (analyzer finding); no behavior change.
@@ -71,11 +79,19 @@ a script's version is `$script:Version` at the top of the script, the module's v
 
 ## AcronisLogWatch
 
+### 1.1.0 - 2026-12-19
+
+- After a report was written, show its path and open the Explorer with it selected (not with -Json); -NoOpen switches it off.
+
 ### 1.0.0 - 2026-12-18
 
 - New: on-demand, read-only Acronis log check with run timeline, success bar, error code table, findings and verdict; redacted JSON report.
 
 ## BackupWatch
+
+### 1.4.0 - 2026-12-19
+
+- After a report was written by this run, open the Explorer with it selected (not with -Json); -NoOpen switches it off. The report path is only shown when this run created the file.
 
 ### 1.3.0 - 2026-12-19
 

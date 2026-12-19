@@ -119,4 +119,25 @@ Describe 'BackupWatch' {
         $o.CompletedNear | Should -Be 0
         (Measure-BackupSleepOverlap @(@{ Result = 'Failed'; Start = $base.AddHours(11).AddMinutes(10); End = $base.AddHours(11).AddMinutes(11) }) $power).FailedNear | Should -Be 0
     }
+    It 'opens the report folder with the file selected, unless told not to' {
+        Mock Test-PCWatchWindows { $true }
+        Mock Test-DesktopSession { $true }
+        Mock Start-Process { }
+        Open-ReportFolder 'C:\\Temp\\r.json' $false
+        Should -Invoke Start-Process -Times 1 -ParameterFilter { $FilePath -eq 'explorer.exe' -and $ArgumentList -eq '/select,"C:\\Temp\\r.json"' }
+        Open-ReportFolder 'C:\\Temp\\r.json' $true
+        Open-ReportFolder $null $false
+        Should -Invoke Start-Process -Times 1
+    }
+    It 'does not open Explorer without Windows or a desktop session' {
+        Mock Test-PCWatchWindows { $false }
+        Mock Test-DesktopSession { $true }
+        Mock Start-Process { }
+        Open-ReportFolder 'C:\\Temp\\r.json' $false
+        Should -Invoke Start-Process -Times 0
+        Mock Test-PCWatchWindows { $true }
+        Mock Test-DesktopSession { $false }
+        Open-ReportFolder 'C:\\Temp\\r.json' $false
+        Should -Invoke Start-Process -Times 0
+    }
 }
