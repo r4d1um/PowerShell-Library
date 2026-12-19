@@ -6,6 +6,10 @@ a script's version is `$script:Version` at the top of the script, the module's v
 
 ## PowerShell-Library
 
+### 2.7.1 - 2026-12-19
+
+- CI: static checks and Pester run as two parallel Windows jobs, the Linux job is gone, the analyzer runs once per folder. README describes the new CI. No script changed.
+
 ### 2.7.0 - 2026-12-19
 
 - DeepScan 1.3.0: six new modules (stability index, CPU throttling, security details, autostart entries, file system, age and support).
