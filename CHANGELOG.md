@@ -6,9 +6,16 @@ a script's version is `$script:Version` at the top of the script, the module's v
 
 ## PowerShell-Library
 
-### 1.9.0 - 2026-12-19
+### 2.1.0 - 2026-12-19
 
 - New script SleepWatch 1.0.0: checks whether PC sleep makes Acronis backups fail, with an undoable repair. README table: BackupWatch has its own row again.
+
+### 2.0.0 - 2026-12-19
+
+- PCWatch.Core 2.0.0: the central log sink is removed again (sending and reading back). Log files now go to the
+  receiver by upload instead. Breaking: Set-PCWatchLogSink, Get-PCWatchLogSink, Remove-PCWatchLogSink,
+  Get-PCWatchLogSinkPath, Send-PCWatchLog, New-PCWatchLogEntry, Invoke-PCWatchLogPost, Get-PCWatchLog,
+  Get-PCWatchLogSource and Invoke-PCWatchLogGet are gone.
 
 ### 1.8.0 - 2026-12-19
 
@@ -128,6 +135,13 @@ a script's version is `$script:Version` at the top of the script, the module's v
 - Add on-demand SMB probes, redacted Acronis run summaries and Windows event correlation.
 
 ## PCWatch.Core
+
+### 2.0.0 - 2026-12-19
+
+- Removed: the central log sink (Set-/Get-/Remove-PCWatchLogSink, Get-PCWatchLogSinkPath, Send-PCWatchLog,
+  New-PCWatchLogEntry, Invoke-PCWatchLogPost, Get-PCWatchLog, Get-PCWatchLogSource, Invoke-PCWatchLogGet).
+- Complete-PCWatchRun no longer sends the run record anywhere; status files, event log, notification and
+  housekeeping are unchanged. An existing %ProgramData%\PCWatch\logsink.json is ignored and can be deleted.
 
 ### 1.2.0 - 2026-12-19
 

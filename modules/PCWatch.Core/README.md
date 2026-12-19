@@ -10,7 +10,6 @@ The shared module behind every PCWatch script in this repository. A script only 
 | Logging | Transcript per day, one JSON status line per run, `last.json` (temp file + rename) |
 | Event log | Application log, source = script name, IDs 1001 / 1002 / 1003 |
 | Notifications | HTTP POST (e.g. ntfy) only on repairs, new or changed findings and status changes |
-| Log sink | Every run's status line (and any script's own entries) to a central log receiver, configured once per PC |
 | Housekeeping | Deletes logs (and e.g. quarantine folders) older than `-KeepDays` |
 | Installer | One scheduled task per script (SYSTEM), install folder locked to SYSTEM/Administrators, rollback |
 
@@ -25,7 +24,6 @@ ships with Windows.
 - [Exit codes](#exit-codes)
 - [Repairs and findings](#repairs-and-findings)
 - [Status files, event log, notifications](#status-files-event-log-notifications)
-- [Log sink](#log-sink)
 - [Installer](#installer)
 - [Functions](#functions)
 - [Tests](#tests)
@@ -166,62 +164,6 @@ repair, on a failure that starts or ends (exit code changed) and on new or chang
 A failed notification, event log or housekeeping step only prints a warning; it never
 changes the exit code.
 
-## Log sink
-
-A central receiver for log entries (for example a small logsink container in the home network
-that keeps them a few days). Configured once per PC, as Administrator:
-
-```powershell
-Import-Module .\modules\PCWatch.Core\PCWatch.Core.psd1
-Set-PCWatchLogSink -Url 'http://<server>:<port>/api/v1/logs' -Token '<token>'
-Get-PCWatchLogSink                 # URL, Enabled, TokenSet (never the token)
-Set-PCWatchLogSink -Disable        # stop sending, keep URL and token; -Enable starts again
-Remove-PCWatchLogSink              # forget it
-```
-
-`Set-PCWatchLogSink` writes `%ProgramData%\PCWatch\logsink.json`. The file holds the token, so
-only SYSTEM and Administrators may read it: it is created under a temporary name, protected (no
-inherited rights, owner Administrators), filled and renamed. `-Runs Changes` sends only the runs
-that would also be notified; the default `All` sends every run. `-TimeoutSec` (10) limits a send.
-
-From then on **every installed PCWatch script** sends its status line after each run
-(`Complete-PCWatchRun`): source = script name, host = PC name, level `error` (failed), `warning`
-(repairs or findings) or `info`, message = the one-line text, fields = the whole status line. A
-receiver that is down only prints a warning; it never changes the run or its exit code. Nothing
-is spooled: an entry that could not be sent is still in the local status files.
-
-Any script can send its own entries:
-
-```powershell
-Send-PCWatchLog -Source 'MyScript' -Level warning -Message 'disk almost full' -Fields @{ drive = 'C' }
-$batch = 1..3 | ForEach-Object { New-PCWatchLogEntry -Source 'MyScript' -Message "step $_" }
-Send-PCWatchLog -Entry $batch      # one request; returns the number of accepted entries
-```
-
-Reading the entries back (from any PC with the same config, or with `-Url`):
-
-```powershell
-Get-PCWatchLogSource                                  # sources, stored days (UTC), size
-Get-PCWatchLog                                        # today, every source, oldest first
-Get-PCWatchLog -Source BackupWatch -Days 5 -Level error
-Get-PCWatchLog -Text 'disk' -Last 50 | Format-Table Received, Source, Host, Level, Message -Wrap
-```
-
-`-Days n` reads today and the n-1 days before, `-Day` one given day; each day gives its newest
-`-Last` (200, at most 2000) matching entries. `-Level` and `-Text` filter on the receiver. Each
-entry has `Received` (UTC), `Source`, `Host`, `Level`, `Message`, `Time` (the sender's), `Fields`
-and `Addr`. Only days the receiver still holds are asked for.
-
-Where the settings come from, highest first: `-Url`/`-Token` of `Send-PCWatchLog`, the
-environment variables `PCWATCH_LOGSINK_URL`/`PCWATCH_LOGSINK_TOKEN`, the config file
-(`PCWATCH_LOGSINK_CONFIG` names another one). Without any, `Send-PCWatchLog` sends nothing and
-returns 0. A refused request throws in `Send-PCWatchLog`.
-
-Receiver contract: `POST <url>` with `Authorization: Bearer <token>` and a JSON array of
-`{source, host, time, level, message, fields}`; `source` is 1-64 letters, digits, `.`, `_`, `-`;
-the answer is `{"accepted": n}`. Reading: `GET <url>/sources` and
-`GET <url>/entries?source=&day=YYYY-MM-DD[&level=][&q=][&limit=]`.
-
 ## Installer
 
 `New-PCWatchInstallContext` returns a normal context, so the install runs through the same
@@ -266,9 +208,6 @@ the shared `PCWatch` folder above it) before it copies anything.
 | `ConvertTo-PCWatchArgumentString` | Command line for the scheduled task. |
 | `Assert-PCWatchStateType` | Throws when an enum lacks required member names. |
 | `Test-PCWatchWindows`, `Test-PCWatchAdmin`, `Write-PCWatchEvent`, `Send-PCWatchNotification` | System access. |
-| `Set-PCWatchLogSink`, `Get-PCWatchLogSink`, `Remove-PCWatchLogSink`, `Get-PCWatchLogSinkPath` | Log sink config. |
-| `Send-PCWatchLog`, `New-PCWatchLogEntry`, `Invoke-PCWatchLogPost` | Send entries to the log sink (the last one is the system access). |
-| `Get-PCWatchLog`, `Get-PCWatchLogSource`, `Invoke-PCWatchLogGet` | Read entries and sources back from the log sink (the last one is the system access). |
 
 `Get-Help <function> -Full` shows the details after `Import-Module`.
 
