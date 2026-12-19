@@ -421,6 +421,16 @@ function Invoke-PCWatchIcacls ([string[]]$IcaclsArgs) {
     [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = $out.Trim() }
 }
 
+# Principals other than SYSTEM, Administrators and Users that still have an allow rule on the folder.
+# icacls /inheritance:r and /grant:r leave explicit rules of other accounts alone: on a real runner
+# the account that ran the install kept FullControl (found by the NTFS integration test).
+function Get-PCWatchExtraSids ([string]$Path) {
+    $keep = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-32-545')
+    @((Get-Acl -LiteralPath $Path).GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) |
+        Where-Object { $_.AccessControlType -eq 'Allow' -and $_.IdentityReference.Value -notin $keep } |
+        ForEach-Object { $_.IdentityReference.Value } | Select-Object -Unique)
+}
+
 function Set-PCWatchLockdown ([string]$Path, [switch]$NoRecurse) {
     New-Item -ItemType Directory -Path $Path -Force | Out-Null
     $calls = [System.Collections.Generic.List[object]]::new()
@@ -429,6 +439,9 @@ function Set-PCWatchLockdown ([string]$Path, [switch]$NoRecurse) {
     $calls.Add(@{ What = 'setowner'; Args = $owner })
     $calls.Add(@{ What = 'grant'; Args = @($Path, '/inheritance:r', '/grant:r', '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F',
                                            '*S-1-5-32-545:(OI)(CI)RX', '/Q') })
+    foreach ($sid in @(Get-PCWatchExtraSids $Path)) {
+        $calls.Add(@{ What = "remove $sid"; Args = @($Path, '/remove:g', "*$sid", '/Q') })
+    }
     $hasChildren = (-not $NoRecurse) -and (@(Get-ChildItem -LiteralPath $Path -Force -ErrorAction Stop).Count -gt 0)
     if ($hasChildren) { $calls.Add(@{ What = 'reset'; Args = @((Join-Path $Path '*'), '/reset', '/T', '/C', '/Q', '/L') }) }
     foreach ($c in $calls) {

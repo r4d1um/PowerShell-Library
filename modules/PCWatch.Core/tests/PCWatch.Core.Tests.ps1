@@ -576,6 +576,7 @@ Describe 'Set-PCWatchLockdown (mocked icacls)' {
         $script:dir = Join-Path $TestDrive ('l-' + [guid]::NewGuid().ToString('N'))
         $global:IcaclsCalls = [System.Collections.Generic.List[string]]::new()
         $global:IcaclsFailOn = ''
+        Mock -ModuleName PCWatch.Core Get-PCWatchExtraSids { @() }
     }
     AfterAll { Remove-Variable -Name IcaclsCalls, IcaclsFailOn -Scope Global -ErrorAction SilentlyContinue }
 
@@ -618,6 +619,15 @@ Describe 'Set-PCWatchLockdown (mocked icacls)' {
                 if ($IcaclsArgs -contains '/grant:r') { [pscustomobject]@{ ExitCode = 1; Output = 'nope' } } else { [pscustomobject]@{ ExitCode = 0; Output = '' } } }
             { Set-PCWatchLockdown $D } | Should -Throw '*icacls grant failed*'
         }
+    }
+    It 'other accounts that still have a rule on the folder are removed' {
+        InModuleScope PCWatch.Core -Parameters @{ D = $script:dir } {
+            param($D)
+            Mock Get-PCWatchExtraSids { @('S-1-5-21-1-2-3-500') }
+            Mock Invoke-PCWatchIcacls { $global:IcaclsCalls.Add(($IcaclsArgs -join ' ')); [pscustomobject]@{ ExitCode = 0; Output = '' } }
+            Set-PCWatchLockdown $D
+        }
+        @($global:IcaclsCalls | Where-Object { $_ -like '* /remove:g *S-1-5-21-1-2-3-500 /Q' }).Count | Should -Be 1
     }
     It '-NoRecurse touches only the folder itself' {
         New-Item -ItemType Directory -Path $script:dir | Out-Null
