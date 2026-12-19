@@ -6,6 +6,10 @@ a script's version is `$script:Version` at the top of the script, the module's v
 
 ## PowerShell-Library
 
+### 2.2.0 - 2026-12-19
+
+- SleepWatch 1.1.0: failures in connected standby are now a confirmed PROBLEM when they clearly exceed the time share.
+
 ### 2.1.0 - 2026-12-19
 
 - New script SleepWatch 1.0.0: checks whether PC sleep makes Acronis backups fail, with an undoable repair. README table: BackupWatch has its own row again.
@@ -63,6 +67,10 @@ a script's version is `$script:Version` at the top of the script, the module's v
   tests, version inventory and SHA-256 checksums.
 
 ## SleepWatch
+
+### 1.1.0 - 2026-12-19
+
+- Connected standby is confirmed as the cause (PROBLEM) when at least half of the failed backups started in or right after standby, no successful one did, and the failure share is 30 points above the share of time in standby. Before, it was only a hint.
 
 ### 1.0.0 - 2026-12-19
 

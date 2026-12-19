@@ -44,7 +44,7 @@ param(
     [ValidateRange(1,30)][int]$Days = 10,
     [string]$ReportDir, [switch]$Repair, [switch]$Yes, [switch]$Json, [switch]$PreflightOnly, [switch]$NoRollback, [switch]$NoOpen
 )
-$script:Version = '1.0.0'
+$script:Version = '1.1.0'
 Import-Module (Join-Path $PSScriptRoot '../../modules/PCWatch.Core/PCWatch.Core.psd1') -ErrorAction Stop
 
 [Flags()] enum SleepState {
@@ -251,8 +251,10 @@ function Get-SleepDiagnosis ($Summary, $Config, [int]$Days = 10) {
         }
         if ($Summary.StandbyKnown) {
             $share = [int]$Summary.StandbyShare
-            if ($failed -ge 2 -and ($fb * 2) -ge $failed -and $cb -eq 0 -and $share -lt 50) {
-                $out.Add([pscustomobject]@{ Level = 'HINT'; Title = ('{0} of {1} failed backups started in connected standby (or just after), no successful one did, although the PC spent only {2}% of the time in standby.' -f $fb, $failed, $share)
+            # Confirmed only when failures sit in standby clearly more often than chance: at
+            # least half of them, 30 points above the share of time spent in standby, no success.
+            if ($failed -ge 2 -and ($fb * 2) -ge $failed -and $cb -eq 0 -and ($fb / $failed) -ge ($share / 100 + 0.3)) {
+                $out.Add([pscustomobject]@{ Level = 'PROBLEM'; Title = ('Confirmed: {0} of {1} failed backups started in connected standby (or just after), no successful one did, although the PC spent only {2}% of the time in standby.' -f $fb, $failed, $share)
                     Actions = @('Connected standby limits the network. ' + $fix) })
             }
             elseif ($fb -gt 0 -and $share -ge 50) {

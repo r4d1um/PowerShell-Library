@@ -36,8 +36,10 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
   no timestamps, adapter names or paths.
 
 The verdict "Confirmed" needs at least 2 failed backups, at least half of them linked to
-sleep, and no successful backup linked to sleep. "Ruled out" needs at least 3 failed backups
-and none linked to sleep.
+sleep (or, separately, to connected standby), and no successful backup linked to it. For
+standby the share of failures must also be at least 30 points above the share of time the PC
+spent in standby, otherwise the overlap could be chance. "Ruled out" needs at least 3 failed
+backups and none linked to sleep.
 
 ## Repair (optional)
 
