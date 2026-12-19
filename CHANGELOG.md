@@ -6,6 +6,10 @@ a script's version is `$script:Version` at the top of the script, the module's v
 
 ## PowerShell-Library
 
+### 2.4.0 - 2026-12-19
+
+- New script DeepScan 1.0.0: intensive read-only scan listing every problem of a Windows PC (events, disks, DISM/SFC, devices, services, boot, memory, updates, security, battery, network via NetDoctor), with a log and the Explorer opened on it.
+
 ### 2.3.0 - 2026-12-19
 
 - New script NetDoctor 1.0.0: on-demand analysis why the internet did not work (outages with causes from the event logs, DNS time-outs, live test), writes a log and opens the Explorer on it.
@@ -69,6 +73,12 @@ a script's version is `$script:Version` at the top of the script, the module's v
 
 - First combined ZIP with all nine scripts, PCWatch.Core, documentation,
   tests, version inventory and SHA-256 checksums.
+
+## DeepScan
+
+### 1.0.0 - 2026-12-19
+
+- First release: eleven scan modules with PROBLEM and HINT findings, a "Not checked" list for modules that could not run, -Quick, -NoNetwork, -Days, log file and Explorer.
 
 ## NetDoctor
 
