@@ -6,6 +6,10 @@ a script's version is `$script:Version` at the top of the script, the module's v
 
 ## PowerShell-Library
 
+### 2.3.0 - 2026-12-19
+
+- New script NetDoctor 1.0.0: on-demand analysis why the internet did not work (outages with causes from the event logs, DNS time-outs, live test), writes a log and opens the Explorer on it.
+
 ### 2.2.0 - 2026-12-19
 
 - SleepWatch 1.1.0: failures in connected standby are now a confirmed PROBLEM when they clearly exceed the time share.
@@ -65,6 +69,12 @@ a script's version is `$script:Version` at the top of the script, the module's v
 
 - First combined ZIP with all nine scripts, PCWatch.Core, documentation,
   tests, version inventory and SHA-256 checksums.
+
+## NetDoctor
+
+### 1.0.0 - 2026-12-19
+
+- First release: reads the Windows event logs (network connect/disconnect, Wi-Fi, DHCP, DNS, sleep, restart), lists outages with a cause each, finds DNS time-out clusters and same-hour patterns, tests every layer live, writes a log and opens the Explorer with it selected.
 
 ## SleepWatch
 
