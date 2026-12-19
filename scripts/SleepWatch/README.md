@@ -19,6 +19,14 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 
 `-Days` sets how much history to read (1-30, default 10).
 
+| Switch | Effect |
+|---|---|
+| `-Json` | Print one JSON object instead of the screen. Implies `-Yes`. |
+| `-PreflightOnly` | Run only the read-only Preflight checks; no repair runs. |
+| `-WhatIf` | Same as `-PreflightOnly`: changes nothing. |
+| `-NoRollback` | If a repair fails, keep its changes instead of setting them back (for debugging). |
+| `-NoOpen` | Do not open the folder of the new report in the Explorer. |
+
 ## What you get
 
 - A verdict (HEALTHY, ATTENTION, PROBLEM) and numbered findings with what to do.

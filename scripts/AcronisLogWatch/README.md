@@ -16,7 +16,8 @@ for this window.
 
 `-LogRoot` points to another log folder (default `%ProgramData%\Acronis\TrueImageHome\Logs`),
 `-Json` prints JSON instead of the screen, `-PreflightOnly` / `-WhatIf` only check that the
-folder exists.
+folder exists. `-NoRollback` has no effect: the script changes nothing, so there is nothing to
+roll back.
 
 ## What you see
 

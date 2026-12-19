@@ -47,7 +47,8 @@ param(
     [ValidateRange(1,30)][int]$Days = 3,
     [string]$ReportDir, [switch]$Json, [switch]$PreflightOnly, [switch]$NoRollback, [switch]$NoOpen, [switch]$NoLive, [switch]$NoLog
 )
-$script:Version = '1.1.1'
+$script:Version = '1.1.2'
+Set-StrictMode -Version Latest
 Import-Module (Join-Path $PSScriptRoot '../../modules/PCWatch.Core/PCWatch.Core.psd1') -ErrorAction Stop
 
 [Flags()] enum DoctorState {

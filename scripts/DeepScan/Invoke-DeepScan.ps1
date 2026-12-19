@@ -73,7 +73,8 @@ param(
     [ValidateRange(1,90)][int]$Days = 14,
     [string]$ReportDir, [switch]$Quick, [switch]$NoNetwork, [switch]$Json, [switch]$PreflightOnly, [switch]$NoRollback, [switch]$NoOpen
 )
-$script:Version = '1.5.0'
+$script:Version = '1.5.1'
+Set-StrictMode -Version Latest
 Import-Module (Join-Path $PSScriptRoot '../../modules/PCWatch.Core/PCWatch.Core.psd1') -ErrorAction Stop
 
 [Flags()] enum ScanState {
@@ -1272,7 +1273,7 @@ function Invoke-ScanModules ($Ctx, [scriptblock]$Progress = {}) {
             if ($null -eq $raw) { $notChecked.Add($m.Name); continue }
             if ($raw.PSObject.Properties['NotApplicable']) { $notApplicable.Add($m.Name); continue }   # e.g. no battery in a desktop
             foreach ($f in @(& $m.Analyser $raw $Ctx)) { $findings.Add($f) }
-            if ($m.Details) { $details.Add([pscustomobject]@{ Name = $m.Name; Lines = @(& $m.Details $raw $Ctx) }) }
+            if ($m['Details']) { $details.Add([pscustomobject]@{ Name = $m.Name; Lines = @(& $m['Details'] $raw $Ctx) }) }   # hashtable: a missing key is $null, a property read would throw under strict mode
         } catch { $notChecked.Add($m.Name) }
     }
     return [pscustomobject]@{ Findings = $findings.ToArray(); NotChecked = $notChecked.ToArray(); NotApplicable = $notApplicable.ToArray(); Details = $details.ToArray(); Modules = $modules.Count }

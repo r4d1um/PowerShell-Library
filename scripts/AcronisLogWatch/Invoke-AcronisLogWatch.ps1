@@ -40,7 +40,8 @@ param(
     [ValidateRange(1,90)][int]$StaleDays = 3,
     [string]$Report, [switch]$Json, [switch]$PreflightOnly, [switch]$NoRollback, [switch]$NoOpen
 )
-$script:Version = '1.1.0'
+$script:Version = '1.1.1'
+Set-StrictMode -Version Latest
 Import-Module (Join-Path $PSScriptRoot '../../modules/PCWatch.Core/PCWatch.Core.psd1') -ErrorAction Stop
 
 [Flags()] enum AcronisLogState {

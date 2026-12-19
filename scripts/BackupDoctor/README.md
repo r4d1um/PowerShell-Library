@@ -23,6 +23,14 @@ the NAS IP address (Enter takes what the name resolves to; typing the real addre
 because then a wrong name lookup shows up). `-Server`, `-Share` and `-IPv4` skip the questions;
 `-Yes` asks nothing. A run takes about `-Samples` times `-IntervalSeconds` seconds (default 3 x 20).
 
+| Switch | Effect |
+|---|---|
+| `-Json` | Print one JSON object instead of the screen. |
+| `-PreflightOnly` | Run only the read-only Preflight checks; nothing else runs. |
+| `-WhatIf` | Same as `-PreflightOnly`: changes nothing. |
+| `-NoRollback` | If a repair fails, keep its changes instead of setting them back (for debugging). |
+| `-NoOpen` | Do not open the Explorer on the report. |
+
 ## What you get
 
 - A verdict (HEALTHY, ATTENTION, PROBLEM) and a numbered diagnosis in plain words, each item
