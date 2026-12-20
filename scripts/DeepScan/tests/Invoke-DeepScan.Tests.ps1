@@ -238,6 +238,15 @@ Describe 'DeepScan network quality and router' {
         $r.NotApplicable | Should -Be @('Router (UPnP)')
         $r.NotChecked.Count | Should -Be 0
     }
+    It 'findings carry a stable id and the module they came from' {
+        Mock Get-ScanModules { @(@{ Name = 'Battery'; Reader = 'Read-ScanBattery'; Analyser = 'Get-ScanBatteryFindings' }) }
+        Mock Read-ScanBattery { [pscustomobject]@{ WearPercent = 60; Name = 'x' } }
+        Mock Get-ScanBatteryFindings { New-ScanFinding 'Battery' 'HINT' 'The battery has lost 60% of its capacity.' @('Plan a replacement.') }
+        $f = (Invoke-ScanModules $Ctx).Findings[0]
+        $f.Source | Should -Be 'Battery'
+        $f.Id | Should -Be (Get-PCWatchFindingId 'Battery' 'The battery has lost 9% of its capacity.')
+        $f.Schema | Should -Be 1
+    }
     It 'plan: network modules follow -NoNetwork and -Quick' {
         $all = @(Get-ScanModules ([pscustomobject]@{ Quick = $false; NoNetwork = $false }) | ForEach-Object { $_.Name })
         $all | Should -Contain 'Router (UPnP)'

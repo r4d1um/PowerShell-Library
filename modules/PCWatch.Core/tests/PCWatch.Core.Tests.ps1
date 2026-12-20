@@ -703,3 +703,72 @@ Describe 'Lockdown with real NTFS ACLs' -Skip:(-not $script:RealAcl) {
         }
     }
 }
+
+Describe 'Findings and collectors' {
+    It 'a finding has the fixed shape and a stable id' {
+        $f = New-PCWatchFinding -Category 'Disk space' -Level HINT -Title '3 drives are almost full' -Actions 'Free space'
+        $f.Schema | Should -Be 1
+        $f.Actions | Should -Be @('Free space')
+        $f.Id | Should -Match '^disk-space\.[0-9a-f]{8}$'
+        # digits are masked, so a changing count keeps the id; another wording does not
+        (New-PCWatchFinding -Category 'Disk space' -Level HINT -Title '7 drives are almost full').Id | Should -Be $f.Id
+        (New-PCWatchFinding -Category 'Disk space' -Level HINT -Title 'A drive is full').Id | Should -Not -Be $f.Id
+        (New-PCWatchFinding -Category 'Disk space' -Level HINT -Title 'x' -Id 'disk.full').Id | Should -Be 'disk.full'
+        $f.PSObject.Properties.Name | Should -Contain 'Cause'
+        $f.PSObject.Properties.Name | Should -Contain 'Evidence'
+    }
+    It 'a collector name is registered once' {
+        $r = New-PCWatchCollectorRegistry
+        Register-PCWatchCollector -Registry $r -Name 'A' -Reader { 1 } -Analyser { @() }
+        { Register-PCWatchCollector -Registry $r -Name 'A' -Reader { 1 } -Analyser { @() } } | Should -Throw '*already registered*'
+    }
+    It 'the runner isolates collectors and sorts the outcome' {
+        $r = New-PCWatchCollectorRegistry
+        Register-PCWatchCollector -Registry $r -Name 'Good' -Reader { param($c) [pscustomobject]@{ N = $c.N } } `            -Analyser { param($raw, $c) New-PCWatchFinding -Category 'Good' -Level PROBLEM -Title ('n is {0}' -f $raw.N) } `            -Details { param($raw, $c) 'detail line' }
+        Register-PCWatchCollector -Registry $r -Name 'Throws' -Reader { throw 'boom' } -Analyser { @() }
+        Register-PCWatchCollector -Registry $r -Name 'NoData' -Reader { $null } -Analyser { @() }
+        Register-PCWatchCollector -Registry $r -Name 'NoBattery' -Reader { [pscustomobject]@{ NotApplicable = $true } } -Analyser { @() }
+        Register-PCWatchCollector -Registry $r -Name 'Off' -Reader { throw 'must not run' } -Analyser { @() } -When { param($c) $false }
+        $seen = [Collections.Generic.List[string]]::new()
+        $res = Invoke-PCWatchCollectors -Registry $r -Ctx ([pscustomobject]@{ N = 5 }) -Progress { param($i, $n, $name) $seen.Add("$i/$n $name") }
+        @($res.Findings).Count | Should -Be 1
+        $res.Findings[0].Title | Should -Be 'n is 5'
+        $res.Findings[0].Source | Should -Be 'Good'
+        $res.NotChecked | Should -Be @('Throws', 'NoData')
+        $res.NotApplicable | Should -Be @('NoBattery')
+        $res.Details[0].Lines | Should -Be @('detail line')
+        $res.Modules | Should -Be 4
+        $seen[0] | Should -Be '1/4 Good'
+    }
+    It 'the runner gives findings of older shape an id and a source' {
+        $r = New-PCWatchCollectorRegistry
+        Register-PCWatchCollector -Registry $r -Name 'Old' -Reader { 1 } -Analyser { [pscustomobject]@{ Category = 'Old'; Level = 'HINT'; Title = 'old 2'; Actions = @() } }
+        $f = (Invoke-PCWatchCollectors -Registry $r -Ctx $null).Findings[0]
+        $f.Source | Should -Be 'Old'
+        $f.Id | Should -Be (Get-PCWatchFindingId 'Old' 'old 9')
+    }
+    It 'collector files load from a folder, a broken one is reported by name' {
+        $d = Join-Path $TestDrive 'collectors'
+        $null = New-Item -ItemType Directory $d
+        Set-Content (Join-Path $d 'a.ps1') -Value '@{ Name = "FromFile"; Reader = { 1 }; Analyser = { param($raw, $c) New-PCWatchFinding -Category "F" -Level HINT -Title "hi" } }'
+        Set-Content (Join-Path $d 'b.ps1') -Value 'throw "broken"'
+        Set-Content (Join-Path $d 'c.txt') -Value 'ignored'
+        $r = New-PCWatchCollectorRegistry
+        Import-PCWatchCollectors $r $d | Should -Be @('b.ps1')
+        @($r.Collectors).Count | Should -Be 1
+        (Invoke-PCWatchCollectors -Registry $r -Ctx $null).Findings[0].Source | Should -Be 'FromFile'
+        @(Import-PCWatchCollectors $r (Join-Path $TestDrive 'missing')).Count | Should -Be 0
+    }
+}
+
+Describe 'Collector command names' {
+    It 'the runner calls a collector part given as a name through -Invoker' {
+        $r = New-PCWatchCollectorRegistry
+        Register-PCWatchCollector -Registry $r -Name 'Named' -Reader 'Read-It' -Analyser 'Analyse-It' -Details 'Detail-It'
+        $calls = [Collections.Generic.List[string]]::new()
+        $invoker = { param($Name, $First, $Second) $calls.Add("$Name/$($PSBoundParameters.ContainsKey('Second'))"); if ($Name -eq 'Analyse-It') { New-PCWatchFinding -Category 'N' -Level HINT -Title 't' } else { 1 } }.GetNewClosure()
+        $res = Invoke-PCWatchCollectors -Registry $r -Ctx 'c' -Invoker $invoker
+        $calls | Should -Be @('Read-It/False', 'Analyse-It/True', 'Detail-It/True')
+        $res.Findings[0].Source | Should -Be 'Named'
+    }
+}

@@ -7,6 +7,7 @@
 #   report     coloured [ OK ]/[FAIL] tables, banner, transcript
 #   run record JSONL status line per run, last.json (temp file + rename), event log,
 #              notification only on repairs, new findings and status changes, housekeeping
+#   findings   one finding shape, a collector registry and an isolating runner
 #   installer  one scheduled task per script (SYSTEM), install folder locked down to
 #              SYSTEM and Administrators, full rollback when the install fails
 #
@@ -959,6 +960,103 @@ function New-PCWatchUninstallContext {
     New-PCWatchContext -StateType $StateType -Checks $checks -Tasks $tasks
 }
 
+# === Findings and collectors ================================================
+# One finding shape for every diagnostic script, and a registry of collectors: a collector is
+# one check that reads data (Reader), turns it into findings (Analyser) and may add plain
+# detail lines for the log (Details). The runner isolates each collector, so one that throws
+# or finds no data is listed as not checked instead of stopping the run. A script registers
+# its collectors in code or loads them from files (see Import-PCWatchCollectorFile).
+
+$script:FindingSchema = 1
+
+function Get-PCWatchFindingId ([string]$Category, [string]$Title) {
+    # Stable across runs: digits in the title (counts, days, ports) are masked, so "3 expired
+    # certificates" and "4 expired certificates" are the same finding. Names inside a title
+    # still change the id; pass -Id to New-PCWatchFinding where that matters.
+    $norm = (($Title -replace '\d+', '#').ToLowerInvariant() -replace '\s+', ' ').Trim()
+    $sha = [Security.Cryptography.SHA1]::Create()
+    try { $h = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($norm)) } finally { $sha.Dispose() }
+    $slug = ($Category.ToLowerInvariant() -replace '[^a-z0-9]+', '-').Trim('-')
+    '{0}.{1}' -f $slug, (-join ($h[0..3] | ForEach-Object { $_.ToString('x2') }))
+}
+
+function New-PCWatchFinding {
+    param(
+        [Parameter(Mandatory)][string]$Category, [Parameter(Mandatory)][string]$Level, [Parameter(Mandatory)][string]$Title,
+        [string[]]$Actions = @(), [string]$Id, [string]$Cause, $Evidence = $null, [string]$Source
+    )
+    [pscustomobject][ordered]@{
+        Schema = $script:FindingSchema
+        Id = $(if ($Id) { $Id } else { Get-PCWatchFindingId $Category $Title })
+        Category = $Category; Level = $Level; Title = $Title; Actions = @($Actions)
+        Cause = $Cause; Evidence = $Evidence; Source = $Source
+    }
+}
+
+function New-PCWatchCollectorRegistry { [pscustomobject]@{ Collectors = [Collections.Generic.List[object]]::new() } }
+
+function Register-PCWatchCollector {
+    # Reader, Analyser and Details are scriptblocks, or command names that the runner's -Invoker calls.
+    # -When decides per run whether the collector takes part (it gets the context); omitted = always.
+    param(
+        [Parameter(Mandatory)]$Registry, [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)]$Reader, [Parameter(Mandatory)]$Analyser, $Details, [scriptblock]$When
+    )
+    if (@($Registry.Collectors | Where-Object { $_.Name -eq $Name }).Count) { throw "Collector '$Name' is already registered." }
+    $Registry.Collectors.Add([pscustomobject]@{ Name = $Name; Reader = $Reader; Analyser = $Analyser; Details = $Details; When = $When })
+}
+
+function Import-PCWatchCollectorFile ($Registry, [string]$Path) {
+    # A collector file is a .ps1 that outputs one or more hashtables: Name, Reader, Analyser and
+    # optionally Details and When (scriptblocks). It runs with the rights of the script: load only
+    # files that ship with the library.
+    foreach ($d in @(& $Path)) {
+        Register-PCWatchCollector -Registry $Registry -Name $d['Name'] -Reader $d['Reader'] -Analyser $d['Analyser'] -Details $d['Details'] -When $d['When']
+    }
+}
+
+function Import-PCWatchCollectors ($Registry, [string]$Directory) {
+    # Every *.ps1 of a folder, sorted by name. A file that fails to load is reported by name and skipped.
+    $failed = [Collections.Generic.List[string]]::new()
+    if (Test-Path -LiteralPath $Directory -PathType Container) {
+        foreach ($f in @(Get-ChildItem -LiteralPath $Directory -Filter '*.ps1' -File | Sort-Object Name)) {
+            try { Import-PCWatchCollectorFile $Registry $f.FullName } catch { $failed.Add($f.Name) }
+        }
+    }
+    return $failed.ToArray()
+}
+
+function Invoke-PCWatchCollectors {
+    param([Parameter(Mandatory)]$Registry, $Ctx, [scriptblock]$Progress = {}, [scriptblock]$Invoker)
+    # -Invoker: how to call a collector part that is a command name, as { param($Name, $Argument) ... }.
+    # The caller supplies it because only the caller's scope can see its own functions (and Pester mocks).
+    $named = $Invoker
+    $call = { param($Part, [object[]]$Arguments) if ($Part -is [scriptblock]) { & $Part @Arguments } else { & $named $Part @Arguments } }
+    $findings = [Collections.Generic.List[object]]::new()
+    $notChecked = [Collections.Generic.List[string]]::new()
+    $notApplicable = [Collections.Generic.List[string]]::new()
+    $details = [Collections.Generic.List[object]]::new()
+    $active = @($Registry.Collectors | Where-Object { !$_.When -or (& $_.When $Ctx) })
+    $i = 0
+    foreach ($c in $active) {
+        $i++
+        & $Progress $i $active.Count $c.Name
+        try {
+            $raw = & $call $c.Reader @($Ctx)
+            if ($null -eq $raw) { $notChecked.Add($c.Name); continue }
+            if ($raw.PSObject.Properties['NotApplicable']) { $notApplicable.Add($c.Name); continue }   # e.g. no battery in a desktop
+            foreach ($f in @(& $call $c.Analyser @($raw, $Ctx))) {
+                if (!$f.PSObject.Properties['Source']) { $f | Add-Member -NotePropertyName Source -NotePropertyValue $c.Name }
+                elseif (!$f.Source) { $f.Source = $c.Name }
+                if (!$f.PSObject.Properties['Id']) { $f | Add-Member -NotePropertyName Id -NotePropertyValue (Get-PCWatchFindingId $f.Category $f.Title) }
+                $findings.Add($f)
+            }
+            if ($c.Details) { $details.Add([pscustomobject]@{ Name = $c.Name; Lines = @(& $call $c.Details @($raw, $Ctx)) }) }
+        } catch { $notChecked.Add($c.Name) }
+    }
+    return [pscustomobject]@{ Findings = $findings.ToArray(); NotChecked = $notChecked.ToArray(); NotApplicable = $notApplicable.ToArray(); Details = $details.ToArray(); Modules = $active.Count }
+}
+
 Export-ModuleMember -Function @(
     # engine
     'New-PCWatchContext', 'Invoke-PCWatchPreflight', 'Invoke-PCWatchPrepare', 'Invoke-PCWatchExecute',
@@ -970,4 +1068,7 @@ Export-ModuleMember -Function @(
     'Test-PCWatchWindows', 'Test-PCWatchAdmin', 'Write-PCWatchEvent', 'Send-PCWatchNotification'
     # installer
     'New-PCWatchInstallContext', 'New-PCWatchUninstallContext', 'ConvertTo-PCWatchArgumentString'
+    # findings and collectors
+    'New-PCWatchFinding', 'Get-PCWatchFindingId', 'New-PCWatchCollectorRegistry', 'Register-PCWatchCollector',
+    'Import-PCWatchCollectorFile', 'Import-PCWatchCollectors', 'Invoke-PCWatchCollectors'
 )
