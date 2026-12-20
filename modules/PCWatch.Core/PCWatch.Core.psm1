@@ -1030,7 +1030,8 @@ function Invoke-PCWatchCollectors {
     param([Parameter(Mandatory)]$Registry, $Ctx, [scriptblock]$Progress = {}, [scriptblock]$Invoker)
     # -Invoker: how to call a collector part that is a command name, as { param($Name, $Argument) ... }.
     # The caller supplies it because only the caller's scope can see its own functions (and Pester mocks).
-    $call = { param($Part, [object[]]$Arguments) if ($Part -is [scriptblock]) { & $Part @Arguments } else { & $Invoker $Part @Arguments } }
+    $named = $Invoker
+    $call = { param($Part, [object[]]$Arguments) if ($Part -is [scriptblock]) { & $Part @Arguments } else { & $named $Part @Arguments } }
     $findings = [Collections.Generic.List[object]]::new()
     $notChecked = [Collections.Generic.List[string]]::new()
     $notApplicable = [Collections.Generic.List[string]]::new()
