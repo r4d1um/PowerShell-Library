@@ -73,7 +73,7 @@ param(
     [ValidateRange(1,90)][int]$Days = 14,
     [string]$ReportDir, [switch]$Quick, [switch]$NoNetwork, [switch]$Json, [switch]$PreflightOnly, [switch]$NoRollback, [switch]$NoOpen
 )
-$script:Version = '1.5.1'
+$script:Version = '1.6.0'
 Set-StrictMode -Version Latest
 Import-Module (Join-Path $PSScriptRoot '../../modules/PCWatch.Core/PCWatch.Core.psd1') -ErrorAction Stop
 
@@ -88,7 +88,7 @@ $script:ProbeHost = 'dns.msftncsi.com'
 # === Findings ===============================================================
 
 function New-ScanFinding ([string]$Category, [string]$Level, [string]$Title, [string[]]$Actions = @()) {
-    [pscustomobject]@{ Category = $Category; Level = $Level; Title = $Title; Actions = @($Actions) }
+    New-PCWatchFinding -Category $Category -Level $Level -Title $Title -Actions $Actions
 }
 
 function Format-ScanTop ($Groups, [int]$Max = 5) {
@@ -1259,24 +1259,15 @@ function Get-ScanModules ($Ctx) {
 
 function Invoke-ScanModules ($Ctx, [scriptblock]$Progress = {}) {
     # Every module is isolated: one that throws or cannot read its data lands in NotChecked.
-    $findings = [Collections.Generic.List[object]]::new()
-    $notChecked = [Collections.Generic.List[string]]::new()
-    $notApplicable = [Collections.Generic.List[string]]::new()
-    $details = [Collections.Generic.List[object]]::new()
-    $modules = @(Get-ScanModules $Ctx)
-    $i = 0
-    foreach ($m in $modules) {
-        $i++
-        & $Progress $i $modules.Count $m.Name
-        try {
-            $raw = & $m.Reader $Ctx
-            if ($null -eq $raw) { $notChecked.Add($m.Name); continue }
-            if ($raw.PSObject.Properties['NotApplicable']) { $notApplicable.Add($m.Name); continue }   # e.g. no battery in a desktop
-            foreach ($f in @(& $m.Analyser $raw $Ctx)) { $findings.Add($f) }
-            if ($m['Details']) { $details.Add([pscustomobject]@{ Name = $m.Name; Lines = @(& $m['Details'] $raw $Ctx) }) }   # hashtable: a missing key is $null, a property read would throw under strict mode
-        } catch { $notChecked.Add($m.Name) }
+    $registry = New-PCWatchCollectorRegistry
+    foreach ($m in @(Get-ScanModules $Ctx)) {
+        $c = @{ Name = $m.Name; Reader = $m.Reader; Analyser = $m.Analyser }
+        if ($m['Details']) { $c.Details = $m['Details'] }   # hashtable: a missing key is $null, a property read would throw under strict mode
+        Register-PCWatchCollector -Registry $registry @c
     }
-    return [pscustomobject]@{ Findings = $findings.ToArray(); NotChecked = $notChecked.ToArray(); NotApplicable = $notApplicable.ToArray(); Details = $details.ToArray(); Modules = $modules.Count }
+    # The modules are function names; they are called from here, where the functions live.
+    $invoker = { param($Name, $First, $Second) if ($PSBoundParameters.ContainsKey('Second')) { & $Name $First $Second } else { & $Name $First } }
+    return Invoke-PCWatchCollectors -Registry $registry -Ctx $Ctx -Progress $Progress -Invoker $invoker
 }
 
 function Get-ScanVerdict ($Findings) {
@@ -1365,8 +1356,8 @@ function Invoke-DeepScan {
         } catch { $logPath = $null }
     }
     if ($Json) {
-        [ordered]@{ Version = $script:Version; PreflightOnly = [bool]$only; ExitCode = $exit; Mask = [long]$ctx2.State; Verdict = $verdict
-            Findings = $(if ($result) { @($result.Findings | ForEach-Object { [ordered]@{ Category = $_.Category; Level = $_.Level; Title = $_.Title; Actions = $_.Actions } }) } else { @() })
+        [ordered]@{ Version = $script:Version; Schema = 1; PreflightOnly = [bool]$only; ExitCode = $exit; Mask = [long]$ctx2.State; Verdict = $verdict
+            Findings = $(if ($result) { @($result.Findings | ForEach-Object { [ordered]@{ Id = $_.Id; Category = $_.Category; Level = $_.Level; Title = $_.Title; Actions = $_.Actions; Source = $_.Source } }) } else { @() })
             NotChecked = $(if ($result) { @($result.NotChecked) } else { @() }); NotApplicable = $(if ($result) { @($result.NotApplicable) } else { @() }); Log = $logPath } | ConvertTo-Json -Depth 6
     }
     elseif ($state.Done) {

@@ -6,6 +6,11 @@ a script's version is `$script:Version` at the top of the script, the module's v
 
 ## PowerShell-Library
 
+### 3.1.0 - 2026-12-20
+
+- PCWatch.Core 2.2.0: common finding shape (`New-PCWatchFinding`, stable `Id`, `Cause`, `Evidence`, `Source`) and a collector registry with an isolating runner (`Register-PCWatchCollector`, `Invoke-PCWatchCollectors`, collector files via `Import-PCWatchCollectors`). First step towards a common debug platform.
+- DeepScan 1.6.0: its modules run through the registry; `-Json` adds `Schema`, and `Id` and `Source` per finding. Screen, log, exit codes and checks are unchanged.
+
 ### 3.0.1 - 2026-12-19
 
 - Strict mode (`Set-StrictMode -Version Latest`) in six scripts (AcronisLogWatch, BackupDoctor, BackupWatch, DeepScan, NetDoctor, SleepWatch): reading an undefined variable or property now stops the script instead of passing silently. READMEs document the switches each script accepts (`-PreflightOnly`, `-WhatIf`, `-NoRollback`, `-Json`, `-NoOpen`). Running the tests under strict mode also exposed two spots that only worked by accident: BackupDoctor's count helper (an empty result counted as an error) and DeepScan's module runner (a hashtable property read for a missing Details entry). Both now read the same values as before. No other behaviour change.
@@ -117,6 +122,10 @@ a script's version is `$script:Version` at the top of the script, the module's v
   tests, version inventory and SHA-256 checksums.
 
 ## DeepScan
+
+### 1.6.0 - 2026-12-20
+
+- The modules run through the PCWatch.Core collector registry. `-Json` adds `Schema` and, per finding, a stable `Id` and the `Source` module. Screen, log, exit codes and checks are unchanged.
 
 ### 1.5.1 - 2026-12-19
 
@@ -292,6 +301,10 @@ a script's version is `$script:Version` at the top of the script, the module's v
 - Add on-demand SMB probes, redacted Acronis run summaries and Windows event correlation.
 
 ## PCWatch.Core
+
+### 2.2.0 - 2026-12-20
+
+- New: `New-PCWatchFinding` (fixed shape, stable id from the title with digits masked, `Cause`, `Evidence`, `Source`), `Get-PCWatchFindingId`, and a collector registry: `New-PCWatchCollectorRegistry`, `Register-PCWatchCollector`, `Invoke-PCWatchCollectors` (isolates each collector, sorts the outcome into findings, not checked and not applicable), `Import-PCWatchCollectorFile`, `Import-PCWatchCollectors`.
 
 ### 2.1.0 - 2026-12-19
 

@@ -11,6 +11,7 @@ The shared module behind every PCWatch script in this repository. A script only 
 | Event log | Application log, source = script name, IDs 1001 / 1002 / 1003 |
 | Notifications | HTTP POST (e.g. ntfy) only on repairs, new or changed findings and status changes |
 | Housekeeping | Deletes logs (and e.g. quarantine folders) older than `-KeepDays` |
+| Findings | One finding shape (`New-PCWatchFinding`) with a stable id, and a collector registry with an isolating runner for diagnostic scripts |
 | Installer | One scheduled task per script (SYSTEM), install folder locked to SYSTEM/Administrators, rollback |
 
 Windows PowerShell 5.1 and PowerShell 7; ASCII-only source. No dependencies beyond what
@@ -238,3 +239,33 @@ Invoke-Pester -Path modules -Output Detailed
 
 Every system access is a small function in the module, so a test mocks it with
 `Mock -ModuleName PCWatch.Core <function> { ... }`.
+
+## Findings and collectors
+
+Diagnostic scripts (DeepScan first) share one finding shape and one runner.
+
+`New-PCWatchFinding -Category -Level -Title [-Actions] [-Id] [-Cause] [-Evidence] [-Source]` returns
+`Schema` (1), `Id`, `Category`, `Level` (`PROBLEM` / `HINT`), `Title`, `Actions`, `Cause`, `Evidence`
+and `Source`. Without `-Id` the id is `<category>.<8 hex>` from the title with its digits masked, so
+"3 expired certificates" and "4 expired certificates" stay the same finding between runs. A name in a
+title changes the id; give `-Id` where that matters.
+
+A collector is one check: `Reader` (gets the context, returns raw data, `$null` = no data, an object
+with a `NotApplicable` property = does not apply here), `Analyser` (raw data and context -> findings)
+and optionally `Details` (plain log lines) and `When` (context -> bool, takes part or not).
+
+```powershell
+$registry = New-PCWatchCollectorRegistry
+Register-PCWatchCollector -Registry $registry -Name 'Clock' -Reader { param($Ctx) ... } -Analyser { param($Raw, $Ctx) ... }
+$result = Invoke-PCWatchCollectors -Registry $registry -Ctx $ctx -Progress { param($i, $n, $name) ... }
+$result.Findings; $result.NotChecked; $result.NotApplicable; $result.Details
+```
+
+The runner isolates every collector: one that throws or returns `$null` is listed in `NotChecked`
+and the run goes on. It adds `Source` (the collector name) and an `Id` to findings that lack them.
+`Reader`, `Analyser` and `Details` may also be command names; then pass `-Invoker { param($Name, $First, $Second) ... }`
+that calls them from the script's own scope (PCWatch.Core cannot see a script's functions).
+
+`Import-PCWatchCollectorFile` and `Import-PCWatchCollectors` load collectors from `.ps1` files that
+output hashtables with `Name`, `Reader`, `Analyser` (and optional `Details`, `When`). They run with the
+rights of the script: load only files that ship with the library.
