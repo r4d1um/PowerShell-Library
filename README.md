@@ -9,6 +9,7 @@ own README and Pester tests; what they share is the module
 | Script | What it does |
 |---|---|
 | [AcronisLogWatch](scripts/AcronisLogWatch/) | On-demand, read-only check of the local Acronis True Image logs: every backup run classified, day-by-day timeline, success bar, most frequent error codes with their meaning and one verdict. |
+| [AdGroupMembers](scripts/AdGroupMembers/) | On-demand, read-only list of the members of an Active Directory group, nested groups included: type, disabled accounts and the way each member got in. Optional CSV. Needs the ActiveDirectory module (RSAT). |
 | [AudioWatch](scripts/AudioWatch/) | Scheduled task that reports no sound: audio services, missing or broken sound drivers, no active speakers or headphones, muted or almost silent default device. Starts stopped audio services and sets disabled ones back to Automatic. |
 | [BackupDoctor](scripts/BackupDoctor/) | Start here for backup problems: one guided, read-only run that combines AcronisLogWatch and BackupWatch and explains in plain words what is wrong and what to do. Double-click launcher. |
 | [BackupWatch](scripts/BackupWatch/) | On-demand, read-only Acronis and SMB diagnostics with live checks and a redacted JSON report. |
