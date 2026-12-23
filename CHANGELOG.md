@@ -6,6 +6,10 @@ a script's version is `$script:Version` at the top of the script, the module's v
 
 ## PowerShell-Library
 
+### 3.2.0 - 2026-12-23
+
+- New script AdGroupMembers 1.0.0: read-only list of the members of an Active Directory group, nested groups included.
+
 ### 3.1.0 - 2026-12-20
 
 - PCWatch.Core 2.2.0: common finding shape (`New-PCWatchFinding`, stable `Id`, `Cause`, `Evidence`, `Source`) and a collector registry with an isolating runner (`Register-PCWatchCollector`, `Invoke-PCWatchCollectors`, collector files via `Import-PCWatchCollectors`). First step towards a common debug platform.
@@ -120,6 +124,12 @@ a script's version is `$script:Version` at the top of the script, the module's v
 
 - First combined ZIP with all nine scripts, PCWatch.Core, documentation,
   tests, version inventory and SHA-256 checksums.
+
+## AdGroupMembers
+
+### 1.0.0 - 2026-12-23
+
+- First version: direct and nested members with type, disabled accounts and the way in, loop-safe, primary group members included, unresolved members reported, `-DirectOnly`, `-Server`, `-Csv`, `-Json`.
 
 ## DeepScan
 
