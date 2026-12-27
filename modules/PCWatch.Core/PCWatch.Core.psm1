@@ -8,6 +8,7 @@
 #   run record JSONL status line per run, last.json (temp file + rename), event log,
 #              notification only on repairs, new findings and status changes, housekeeping
 #   findings   one finding shape, a collector registry and an isolating runner
+#   anonymise  personal data in a text -> placeholders, checked by a second pass or refused
 #   installer  one scheduled task per script (SYSTEM), install folder locked down to
 #              SYSTEM and Administrators, full rollback when the install fails
 #
@@ -1057,6 +1058,182 @@ function Invoke-PCWatchCollectors {
     return [pscustomobject]@{ Findings = $findings.ToArray(); NotChecked = $notChecked.ToArray(); NotApplicable = $notApplicable.ToArray(); Details = $details.ToArray(); Modules = $active.Count }
 }
 
+# =============================================================================
+# Anonymising text (log files that leave the PC)
+# =============================================================================
+
+# Words that are never treated as a person's or computer's name, even if an account is called that:
+# masking them everywhere would make a log unreadable. The account folder itself is still masked.
+$script:AnonStopWords = @('admin', 'administrator', 'all', 'app', 'authenticator', 'benutzer', 'config', 'data', 'debug',
+    'default', 'desktop', 'elster', 'error', 'false', 'file', 'files', 'guest', 'home', 'host', 'info', 'java', 'laptop',
+    'local', 'localhost', 'log', 'main', 'microsoft', 'none', 'null', 'owner', 'public', 'root', 'server', 'service',
+    'system', 'temp', 'test', 'token', 'trace', 'true', 'unknown', 'user', 'users', 'warn', 'windows', 'workgroup')
+
+$script:AnonPlaceholder = '^["''\s]*(?:<[A-Z]+(?:-\d+)?>["''\s]*)+$'
+
+# Type, pattern with the group v = the part that is replaced, optional Keep = values that stay readable.
+# The order matters: structured data first, then addresses, numbers and random-looking strings.
+$script:AnonRules = @(
+    @{ Type = 'BLOB';   Rx = '(?s)(?<v>-----BEGIN [^-\r\n]+-----.*?(?:-----END [^-\r\n]+-----|\z))' }
+    @{ Type = 'SECRET'; Rx = '(?im)(?:authorization|cookie)["'']?\s*[=:]\s*(?<v>\S[^\r\n]*)' }
+    @{ Type = 'TEXT';   Rx = '(?i)<(?:[\w.-]+:)?[\w.-]+(?:\s[^<>]*)?>(?<v>[^<>\r\n]*[^<>\s][^<>\r\n]*)</' }
+    # secrets: up to the end of the line, because a password may hold any separator
+    @{ Type = 'SECRET'; Rx = '(?i)(?:pass(?:word|wort|phrase)|kennwort|(?<![a-z])(?:pwd|pin|puk)|(?-i:Pin|PIN|Pwd)|secret|token|api[-_ ]?key|session(?:[-_ ]?id)?|challenge|nonce|signature|signatur)["'']?\s*(?:=>|[=:])\s*(?<v>"(?:\\.|[^"\\\r\n])*"|''[^''\r\n]*''|[^\s"''][^\r\n]*)' }
+    @{ Type = 'SECRET'; Rx = '(?i)\bbearer\s+(?<v>[^\s"''<>]+)' }
+    @{ Type = 'SECRET'; Rx = '://(?<v>[^/\s"''<>]+)@' }
+    @{ Type = 'QUERY';  Rx = '://[^\s"''?#]+[?#](?<v>[^\s"''<>]+)' }
+    @{ Type = 'MAIL';   Rx = '(?<v>[\p{L}\d._%+-]+@[\p{L}\d-]+(?:\.[\p{L}\d-]+)+)' }
+    @{ Type = 'NAME';   Rx = '(?i)[\\/](?:users|benutzer|home|dokumente und einstellungen|documents and settings)[\\/]+(?:(?<v>[^\\/:*?"<>|,;\r\n]{1,64})(?=[\\/])|(?<v>[^\\/\s:*?"''<>|,;)\]]+))'
+       Keep = '^(?:public|default|default user|all users)$' }
+    @{ Type = 'HOST';   Rx = '(?<![\\\w:])\\\\{1,3}(?<v>[\p{L}\d._-]+\\+[^\\\s"''<>|]+)' }
+    @{ Type = 'FILE';   Rx = '(?i)(?:(?<=[\\/])(?<v>[^\\/:*?"<>|\r\n]+)|(?<=["''])(?<v>[^\\/:*?"''<>|\r\n]+)|(?<v>[^\\/\s:*?"''<>|=]+))\.(?:pfx|p12|cer|crt|pem|key|jks|elfo|esl)(?!\w)' }
+    # distinguished names in certificates
+    @{ Type = 'DN';     Rx = '(?<![\w.])(?:CN|OU|O|L|ST|S|C|DC|SN|GN|G|T|E|UID|(?i:serialnumber|givenname|surname|street|emailaddress|postalcode|title)|(?:OID\.)?\d+(?:\.\d+){3,})\s?=\s?(?<v>"[^"\r\n]*"|(?:\\.|[^,+\]\r\n"\\])+)' }
+    @{ Type = 'NAME';   Rx = '(?i)(?:(?<![\p{L}.])(?:user(?:[-_. ]?(?:name|id))?|benutzer(?:name|konto|kennung)?|login|account(?:[-_ ]?(?:id|name))?|konto(?:nummer|[-_ ]?id)?|vorname|nachname|name|inhaber|owner|holder|subject|issuer|alias|label|kurzname|firma|organisation|stra(?:sse|\u00dfe)|ort|plz|geburtsdatum|telefon|serial(?:[-_ ]?(?:number|no|nr))?|seriennummer|steuer[-_ ]?(?:nummer|id|nr)|idnr|computer[-_ ]?name|machine)|(?-i:User(?:[Nn]ame|Id)?|Alias|Serial(?:Number)?|Login|Account(?:Id)?|Owner))["'']?\s*(?:=>|[=:])\s*(?<v>"[^"\r\n]*"|''[^''\r\n]*''|[^\s,;"''\])}][^,;"\])}\r\n]*)'
+       Keep = '^["'']?(?:null|true|false|none|unknown|\d{1,4})["'']?$' }
+    # computers and addresses
+    @{ Type = 'HOST';   Rx = '://(?:[^/\s@]*@)?(?<v>[\p{L}\d][\p{L}\d._-]*)'; Host = $true }
+    @{ Type = 'HOST';   Rx = '(?i)(?:(?<![\p{L}])|(?-i:(?<=[a-z])(?=H)))host(?:name)?["'']?\s*[=:]\s*["'']?(?<v>[\p{L}\d][\p{L}\d._-]*)'; Host = $true }
+    @{ Type = 'HOST';   Rx = '(?:UnknownHostException|NoRouteToHostException):\s*(?<v>[\p{L}\d][\p{L}\d._-]*)'; Host = $true }
+    @{ Type = 'HOST';   Rx = '(?<![\p{L}\d._-])(?<v>[\p{L}\d][\p{L}\d._-]*)/(?=\d{1,3}(?:\.\d{1,3}){3})'; Host = $true }
+    @{ Type = 'HOST';   Rx = '(?i)(?<![\p{L}\d._@$-])(?<v>(?:[\p{L}\d-]+\.)+(?:de|com|net|org|eu|info|at|ch|local|lan|intern|internal|corp|home|box|arpa))(?![\p{L}\d_$(=-]|\.[\p{L}\d])'; Host = $true }
+    @{ Type = 'HOST';   Rx = '(?i)(?<![\p{L}\d._$@-])(?!(?:port|pid|code|thread|error|line|id|size|length|status|time|timeout|version|localhost)[=:])(?<v>\p{L}[\p{L}\d-]*):\d{4,5}(?![\d.])' ; Host = $true }
+    @{ Type = 'IP';     Rx = '(?<![\d.])(?<v>\d{1,3}(?:\.\d{1,3}){3})(?!\.?\d)'; Keep = '^(?:127\.|0\.0\.0\.0$|255\.)' }
+    @{ Type = 'IP';     Rx = '(?i)(?<![0-9a-z:])(?<v>(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:)+(?::[0-9a-f]{1,4})+|(?:[0-9a-f]{1,4}:){2,7}:)(?![0-9a-z:])' }
+    # identifiers, keys, fingerprints, card answers
+    @{ Type = 'ID';     Rx = '(?i)(?<![0-9a-z])(?<v>[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?![0-9a-z])' }
+    @{ Type = 'ID';     Rx = '(?<v>S-1-\d+(?:-\d+){3,})' }
+    @{ Type = 'ID';     Rx = '(?i)(?<![0-9a-z])(?<v>[0-9a-f]{2}([: -])[0-9a-f]{2}(?:\1[0-9a-f]{2}){4,})(?![0-9a-z])' }
+    @{ Type = 'ID';     Rx = '(?i)(?<![0-9a-z])(?<v>(?:0x)?[0-9a-f]{12,})(?![0-9a-z])' }
+    @{ Type = 'ID';     Rx = '(?i)(?<![0-9a-z])(?<v>(?:0x)?(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{8,11})(?![0-9a-z])'; Keep = '^0x[8C][0-9a-fA-F]{7}$' }
+    @{ Type = 'BLOB';   Rx = '(?<![\w+/=-])(?=[\w+/-]*\d)(?=[\w+/-]*[a-z])(?=[\w+/-]*[A-Z])(?<v>[A-Za-z0-9_+/-]{24,}={0,2})' }
+    # numbers: bank account, German tax numbers, phone, any other long number
+    @{ Type = 'NUMBER'; Rx = '(?<![A-Za-z\d])(?<v>[A-Z]{2}\d{2}(?: ?[0-9A-Z]{4}){3,7}(?: ?[0-9A-Z]{1,3})?)(?![A-Za-z\d])' }
+    @{ Type = 'NUMBER'; Rx = '(?<![\d.:-])(?<v>\d{2,5}[/ ]\d{3,4}[/ ]\d{3,5}(?:[/ ]\d{1,3})?)(?![\d:-])' }
+    @{ Type = 'NUMBER'; Rx = '(?<![\d.:,/-])(?<v>(?:\+\d{2}[ (/-]*\d{2,5}|0\d{2,5})[ )/-]+\d{3,}(?:[ -]?\d+)*)(?![\d:])' }
+    @{ Type = 'NUMBER'; Rx = '(?<!\d|0[xX][0-9a-fA-F]{0,8})(?<v>\d{6,})(?!\d)'; Number = $true }
+)
+
+function Get-AnonNamePattern ([string]$Word) {
+    # One word in every spelling a log may hold: as is, umlauts as ae/oe/ue/ss, URL-encoded and
+    # UTF-8 read as Latin-1. Four letters and more match anywhere (max_elster.pfx), shorter ones only alone.
+    $forms = [Collections.Generic.List[string]]::new()
+    $forms.Add($Word)
+    $plain = $Word
+    foreach ($p in @(@(0xE4, 'ae'), @(0xF6, 'oe'), @(0xFC, 'ue'), @(0xC4, 'Ae'), @(0xD6, 'Oe'), @(0xDC, 'Ue'), @(0xDF, 'ss'))) {
+        $plain = $plain.Replace([string][char]$p[0], $p[1])
+    }
+    $forms.Add($plain)
+    $forms.Add([uri]::EscapeDataString($Word))
+    $forms.Add([Text.Encoding]::GetEncoding(28591).GetString([Text.Encoding]::UTF8.GetBytes($Word)))
+    $rx = '(?:' + (@($forms | Select-Object -Unique | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')'
+    if ($Word.Length -lt 4) { return '(?<![\p{L}\d])' + $rx + '(?![\p{L}\d])' }
+    return $rx
+}
+
+function Add-AnonName ($Anonymizer, [string]$Type, [string]$Name) {
+    # A person: the whole name and each of its words. A computer: the whole name and the part before the first dot.
+    $words = [Collections.Generic.List[string]]::new()
+    $words.Add($Name.Trim())
+    if ($Type -eq 'HOST') { $words.Add(($Name.Trim() -split '\.')[0]) }
+    else { foreach ($w in @($Name -split '[\s,;.@\\/"''()_-]+')) { $words.Add($w) } }
+    foreach ($w in $words) {
+        if ($w.Length -lt 2 -or $w -match '^\d{1,5}$' -or $script:AnonStopWords -contains $w -or $w -match '[<>]') { continue }
+        $key = $w.ToLowerInvariant()
+        if (!$Anonymizer.Names.ContainsKey($key)) {
+            $Anonymizer.Names[$key] = [pscustomobject]@{ Type = $Type; Word = $w; Rx = [regex]::new((Get-AnonNamePattern $w), 'IgnoreCase, CultureInvariant') }
+        }
+    }
+}
+
+function Get-AnonToken ($Anonymizer, [string]$Type, [string]$Value) {
+    # The same value always gets the same placeholder, so a log stays readable. Secrets get no number:
+    # nobody should see that two of them are equal.
+    $Anonymizer.Counts[$Type] = 1 + [int]$Anonymizer.Counts[$Type]
+    if ($Type -in 'SECRET', 'BLOB', 'QUERY', 'TEXT') { return "<$Type>" }
+    $key = $Type + '|' + $Value.Trim('"', "'", ' ').ToLowerInvariant()
+    if (!$Anonymizer.Map.ContainsKey($key)) {
+        $Anonymizer.Next[$Type] = 1 + [int]$Anonymizer.Next[$Type]
+        $Anonymizer.Map[$key] = '<{0}-{1}>' -f $Type, $Anonymizer.Next[$Type]
+    }
+    return $Anonymizer.Map[$key]
+}
+
+function Invoke-AnonRule ($Anonymizer, [string]$Text, [regex]$Rx, [string]$Type, $Rule, [ref]$Changed) {
+    $found = $Rx.Matches($Text)
+    if ($found.Count -eq 0) { return $Text }
+    $sb = [Text.StringBuilder]::new($Text.Length)
+    $pos = 0
+    foreach ($m in $found) {
+        $g = if ($Rule) { $m.Groups['v'] } else { $m }
+        $v = $g.Value
+        if ($v -cmatch $script:AnonPlaceholder) { continue }
+        if ($Rule) {
+            if ($Rule['Keep'] -and $v -match $Rule.Keep) { continue }
+            if ($Rule['Host'] -and ($v -match $Anonymizer.KeepHosts -or $v -match '^\d{1,3}(?:\.\d{1,3}){3}$')) { continue }   # addresses: rule IP
+            if ($Rule['Number'] -and $Anonymizer.KeepNumbers -and $v -match $Anonymizer.KeepNumbers) { continue }
+        }
+        $null = $sb.Append($Text.Substring($pos, $g.Index - $pos))   # Append(string, int, int) copies all of $Text each time
+        # an item in quotes keeps its quotes
+        $q = if ($v.Length -ge 2 -and $v[0] -eq $v[$v.Length - 1] -and $v[0] -in [char]'"', [char]"'") { [string]$v[0] } else { '' }
+        $null = $sb.Append($q).Append((Get-AnonToken $Anonymizer $Type $v)).Append($q)
+        $pos = $g.Index + $g.Length
+        $Changed.Value = $true
+    }
+    $null = $sb.Append($Text.Substring($pos))
+    return $sb.ToString()
+}
+
+function New-PCWatchAnonymizer {
+    <#
+    .SYNOPSIS
+        Rules and memory for ConvertTo-PCWatchAnonymousText.
+    .PARAMETER Names
+        Known names of people and accounts. Split into words; every word is masked wherever it appears.
+    .PARAMETER Hosts
+        Known names of this PC, its domain and other computers.
+    .PARAMETER KeepHosts
+        Regular expression: host names that stay readable. localhost always does.
+    .PARAMETER KeepNumbers
+        Regular expression: long numbers that stay readable (for example a program's error codes).
+    #>
+    param([string[]]$Names = @(), [string[]]$Hosts = @(), [string]$KeepHosts, [string]$KeepNumbers)
+    $a = [pscustomobject]@{
+        Names = @{}; Map = @{}; Next = @{}; Counts = @{}; KeepNumbers = $KeepNumbers
+        KeepHosts = $(if ($KeepHosts) { "^localhost$|$KeepHosts" } else { '^localhost$' })
+        Rules = @($script:AnonRules | ForEach-Object { [pscustomobject]@{ Rule = $_; Rx = [regex]::new($_.Rx, 'CultureInvariant') } })
+    }
+    foreach ($n in @($Names)) { if ($n) { Add-AnonName $a 'NAME' $n } }
+    foreach ($h in @($Hosts)) { if ($h) { Add-AnonName $a 'HOST' $h } }
+    return $a
+}
+
+function ConvertTo-PCWatchAnonymousText {
+    <#
+    .SYNOPSIS
+        Replaces personal data in a text with placeholders such as <NAME-1>, or throws.
+    .DESCRIPTION
+        Masks names, accounts, mail and network addresses, computers, passwords and other secrets,
+        certificate subjects, serial numbers, tax and bank numbers, keys and random-looking strings.
+        Account names found in the text itself (C:\Users\..., user=...) are then masked everywhere.
+        The result is run through all rules again until nothing is found any more; if that does not
+        settle, the function throws, so an unsafe text is never returned. A name that is neither
+        known (-Names) nor in one of the known places cannot be recognised: look at the result.
+    #>
+    param([Parameter(Mandatory)]$Anonymizer, [AllowEmptyString()][string]$Text)
+    if (!$Text) { return '' }
+    # learn account names from the text before anything is replaced
+    foreach ($m in [regex]::Matches($Text, '(?i)[\\/](?:users|benutzer|home)[\\/]+([^\\/:*?"<>|,;\r\n]{1,64})(?=[\\/])')) { Add-AnonName $Anonymizer 'NAME' $m.Groups[1].Value }
+    foreach ($m in [regex]::Matches($Text, '(?i)(?<![\p{L}.])(?:user[-_. ]?name|user|benutzer(?:name|konto)?|vorname|nachname|proxyuser)["'']?\s*[=:]\s*["'']?([\p{L}\d._-]{2,64})')) { Add-AnonName $Anonymizer 'NAME' $m.Groups[1].Value }
+    foreach ($pass in 1..4) {
+        $changed = $false
+        foreach ($r in $Anonymizer.Rules) { $Text = Invoke-AnonRule $Anonymizer $Text $r.Rx $r.Rule.Type $r.Rule ([ref]$changed) }
+        foreach ($n in @($Anonymizer.Names.Values | Sort-Object { -$_.Word.Length }, Word)) { $Text = Invoke-AnonRule $Anonymizer $Text $n.Rx $n.Type $null ([ref]$changed) }
+        if (!$changed) { return $Text }
+    }
+    throw 'The text could not be anonymised completely.'
+}
+
 Export-ModuleMember -Function @(
     # engine
     'New-PCWatchContext', 'Invoke-PCWatchPreflight', 'Invoke-PCWatchPrepare', 'Invoke-PCWatchExecute',
@@ -1071,4 +1248,6 @@ Export-ModuleMember -Function @(
     # findings and collectors
     'New-PCWatchFinding', 'Get-PCWatchFindingId', 'New-PCWatchCollectorRegistry', 'Register-PCWatchCollector',
     'Import-PCWatchCollectorFile', 'Import-PCWatchCollectors', 'Invoke-PCWatchCollectors'
+    # anonymising text
+    'New-PCWatchAnonymizer', 'ConvertTo-PCWatchAnonymousText'
 )

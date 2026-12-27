@@ -6,6 +6,11 @@ a script's version is `$script:Version` at the top of the script, the module's v
 
 ## PowerShell-Library
 
+### 3.3.0 - 2026-12-27
+
+- New script ElsterAuthDoctor 1.0.0: read-only check whether the ElsterAuthenticator is installed cleanly, with its log anonymised first.
+- PCWatch.Core 2.3.0: anonymising text (`New-PCWatchAnonymizer`, `ConvertTo-PCWatchAnonymousText`).
+
 ### 3.2.0 - 2026-12-23
 
 - New script AdGroupMembers 1.0.0: read-only list of the members of an Active Directory group, nested groups included.
@@ -130,6 +135,12 @@ a script's version is `$script:Version` at the top of the script, the module's v
 ### 1.0.0 - 2026-12-23
 
 - First version: direct and nested members with type, disabled accounts and the way in, loop-safe, primary group members included, unresolved members reported, `-DirectOnly`, `-Server`, `-Csv`, `-Json`.
+
+## ElsterAuthDoctor
+
+### 1.0.0 - 2026-12-27
+
+- First version: installed exactly once, files, signature, leftovers, autostart, running copy, port 24848, smart card service, Windows version and errors in the program's log with their meaning. The log is anonymised in memory first; without a complete result no log text is written. `-LogOnly` with `-LogPath` anonymises a log from another PC on any system.
 
 ## DeepScan
 
@@ -311,6 +322,10 @@ a script's version is `$script:Version` at the top of the script, the module's v
 - Add on-demand SMB probes, redacted Acronis run summaries and Windows event correlation.
 
 ## PCWatch.Core
+
+### 2.3.0 - 2026-12-27
+
+- New: `New-PCWatchAnonymizer` and `ConvertTo-PCWatchAnonymousText` replace personal data in a text (names, accounts, computers, addresses, tax and bank numbers, certificate data, serial numbers, passwords, keys) with stable placeholders. The result goes through all rules again; if it does not settle, the function throws instead of returning an unsafe text.
 
 ### 2.2.0 - 2026-12-20
 
