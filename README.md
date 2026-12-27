@@ -16,6 +16,7 @@ own README and Pester tests; what they share is the module
 | [BrowserWatch](scripts/BrowserWatch/) | Scheduled task that reports new extensions, notification permissions, homepage, search engine and policy changes in Chrome and Edge of every user. Changes nothing. |
 | [DeepScan](scripts/DeepScan/) | On-demand, read-only intensive scan that lists every problem of a Windows PC: event log errors, disks and SMART, system integrity (DISM/SFC), devices, services, boot time, memory, updates, security settings, battery, update failures, persistence, hardening, recovery, router and network quality, clock, proxy and hosts file, hardware errors, backup, and the network analysis of NetDoctor. Log file, Explorer opens on it. Double-click launcher asks for administrator rights. |
 | [DiskSpaceWatch](scripts/DiskSpaceWatch/) | Scheduled task that reports drives that are (almost) full or fill up within days, and what takes the space on a full system drive. Only reports by default; with `-EnableCleanup` it deletes temporary files older than 7 days and the Delivery Optimization cache when the system drive is low. |
+| [ElsterAuthDoctor](scripts/ElsterAuthDoctor/) | On-demand, read-only check whether the ElsterAuthenticator is installed cleanly: installed once, files and signature, leftovers of earlier versions, running copy, local port, smart card service, and errors in its log. The log is anonymised before anything is shown or written. Double-click launcher. |
 | [NetDoctor](scripts/NetDoctor/) | On-demand, read-only analysis why the internet did not work: outages of the last days from the event logs with a cause each (Wi-Fi drop, DHCP, sleep, restart, lost link), DNS time-outs, a live test of every layer, a log file and the Explorer opened on it. Double-click launcher. |
 | [NetWatch](scripts/NetWatch/) | Scheduled task that reports a lost network or internet connection (adapter, address, router, DNS, internet) and redirections (DNS servers set by hand, hosts file, proxy). Renews a missing DHCP address and clears the DNS cache when that helps. |
 | [RebootWatch](scripts/RebootWatch/) | Scheduled task that reports bluescreens, unexpected shutdowns, a PC not restarted for weeks (Fast Startup) and restarts programs wait for. Changes nothing. |
@@ -26,7 +27,7 @@ own README and Pester tests; what they share is the module
 
 | Module | What it does |
 |---|---|
-| [PCWatch.Core](modules/PCWatch.Core/) | Shared engine of the scripts: state bitmask, Preflight/Prepare/Execute/Post with rollback, report, status files, event log, notifications, housekeeping, scheduled-task installer. |
+| [PCWatch.Core](modules/PCWatch.Core/) | Shared engine of the scripts: state bitmask, Preflight/Prepare/Execute/Post with rollback, report, status files, event log, notifications, housekeeping, scheduled-task installer, anonymising text. |
 
 ## Conventions
 

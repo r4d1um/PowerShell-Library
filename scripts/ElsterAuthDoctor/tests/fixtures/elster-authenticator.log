@@ -1,0 +1,19 @@
+2026-01-10 08:15:01,120 INFO  [main] de.example.Start - ElsterAuthenticator 67.1.0 (x64), java.version=17.0.9, os.name=Windows 11
+2026-01-10 08:15:01,140 DEBUG [main] de.example.Start - user.name=mara.muster, user.home=C:\Users\mara.muster, user.dir=C:\Users\mara.muster\AppData\Local\ElsterAuthenticator
+2026-01-10 08:15:01,200 INFO  [main] de.example.Http - listening on 127.0.0.1:24848, host name LAB-PC01.office.example.com
+2026-01-10 08:15:02,010 DEBUG [main] de.example.Proxy - proxyHost=proxy01.office.example.com, proxyPort=3128, proxyUser=mmuster, proxyPassword=ge,heim;42
+2026-01-10 08:15:03,010 INFO  [http-1] de.example.Http - GET https://www.elster.de/eportal/login?session=abc123&kontoId=1012345678
+2026-01-10 08:15:03,500 DEBUG [http-1] de.example.Http - Cookie: JSESSIONID=0A1B2C3D4E5F60718293A4B5C6D7E8F9; Path=/
+2026-01-10 08:15:04,000 DEBUG [http-1] de.example.Token - Token S/N 4F3A2B1C, ATR 3B D2 18 00 81 31 FE 58 C9 01 14
+2026-01-10 08:15:04,100 DEBUG [http-1] de.example.Cert - Subject: CN=Mara Muster, O=Muster und Soehne GmbH, SERIALNUMBER=1012345678, C=DE
+2026-01-10 08:15:04,200 DEBUG [http-1] de.example.Cert - loaded D:\Steuer\Mara Muster_elster_01.01.2025.pfx
+2026-01-10 08:15:05,000 DEBUG [http-1] de.example.Xml - <Steuernummer>2893081508152</Steuernummer><Name>Mara Muster</Name><Ort>Musterstadt</Ort>
+2026-01-10 08:15:05,100 DEBUG [http-1] de.example.Data - StNr 93/815/08152 IdNr 12 345 678 901 IBAN DE02 1203 0000 0000 2020 51 Tel +49 30 23125123
+2026-01-10 08:15:05,200 DEBUG [http-1] de.example.Mail - contact mara.muster@example.com from 192.168.1.23 / fe80::1c2d:3e4f:5a6b:7c8d
+2026-01-10 08:15:06,000 WARN  [http-1] de.example.Card - javax.smartcardio.CardException: connect() failed 0x8010000C
+	at sun.security.smartcardio.TerminalImpl.connect(TerminalImpl.java:73)
+	at de.example.Card.open(Card.java:123)
+2026-01-10 08:15:07,000 ERROR [http-2] de.example.Http - java.net.UnknownHostException: nas.office.example.com
+	at java.base/java.net.InetAddress.getAllByName(InetAddress.java:1532)
+2026-01-10 08:15:08,000 ERROR [http-2] de.example.Eric - result 610001050, PIN: 987654
+2026-01-10 08:15:09,000 INFO  [http-2] de.example.Login - Welcome Muster, last login by MARA on LAB-PC01

@@ -772,3 +772,52 @@ Describe 'Collector command names' {
         $res.Findings[0].Source | Should -Be 'Named'
     }
 }
+
+Describe 'Anonymising text' {
+    BeforeAll {
+        $script:Ue = [string][char]0xFC
+        function Hide ([string]$Text, [string[]]$Names = @(), [string[]]$Hosts = @()) {
+            ConvertTo-PCWatchAnonymousText -Anonymizer (New-PCWatchAnonymizer -Names $Names -Hosts $Hosts -KeepHosts '(?i)(?:^|\.)example\.org$' -KeepNumbers '^610\d{6}$') -Text $Text
+        }
+    }
+    It 'masks <In>' -ForEach @(
+        @{ In = 'C:\Users\max.m\x.log and max.m again'; Out = 'C:\Users\<NAME-1>\x.log and <NAME-1> again' }
+        @{ In = 'https://www.example.org/a?session=1'; Out = 'https://www.example.org/a?<QUERY><SECRET>' }
+        @{ In = 'https://u:pw@www.example.org/a'; Out = 'https://<SECRET>@www.example.org/a' }
+        @{ In = 'password=a,b;c d'; Out = 'password=<SECRET>' }
+        @{ In = '{"password":"a\"b","port":1}'; Out = '{"password":"<SECRET>","port":1}' }
+        @{ In = 'Authorization: Bearer abc.def'; Out = 'Authorization: <SECRET>' }
+        @{ In = 'mail a.b@example.com!'; Out = 'mail <MAIL-1>!' }
+        @{ In = 'to 192.168.1.23, 127.0.0.1'; Out = 'to <IP-1>, 127.0.0.1' }
+        @{ In = 'from fe80::1c2d:3e4f at 12:52:03'; Out = 'from <IP-1> at 12:52:03' }
+        @{ In = 'mac 00:11:22:33:44:55'; Out = 'mac <ID-1>' }
+        @{ In = 'host nas01.lan:8080 refused'; Out = 'host <HOST-1>:8080 refused' }
+        @{ In = '<Name>Max Muster</Name>'; Out = '<Name><TEXT></Name>' }
+        @{ In = 'id 12 345 678 901, no 93/815/08152'; Out = 'id <NUMBER-1>, no <NUMBER-2>' }
+        @{ In = 'code 610001050, 1012345678'; Out = 'code 610001050, <NUMBER-1>' }
+        @{ In = 'loading "C:\x\Max Muster.pfx"'; Out = 'loading "C:\x\<FILE-1>.pfx"' }
+    ) { Hide $In | Should -Be $Out }
+    It 'leaves <_> alone' -ForEach @(
+        'at java.net.Socket.connect(Socket.java:633)', '2026-01-10 08:15:01,120 INFO [main] a.b.C - started', '27.12.2026 08:15 Error 0x80100069',
+        'port=24848 timeout:30000', 'os.name=Windows 11, java.version=17.0.9', 'http://localhost:24848/status', 'CKR_PIN_INCORRECT', 'C:\Users\Public\x'
+    ) { Hide $_ | Should -Be $_ }
+    It 'masks a known name in every spelling' {
+        $moji = [Text.Encoding]::GetEncoding(28591).GetString([Text.Encoding]::UTF8.GetBytes("M${Ue}ller"))
+        $r = Hide "M${Ue}ller, MUELLER, $moji, M%C3%BCller, xm${Ue}llerx" "Max M${Ue}ller"
+        $r | Should -Not -Match "(?i)ller"
+    }
+    It 'masks a short name only as a word' { Hide 'Jo joins Jo' 'Jo' | Should -Be '<NAME-1> joins <NAME-1>' }
+    It 'does not mask everyday words that are also account names' { Hide 'user started, admin ok' 'user', 'admin' | Should -Be 'user started, admin ok' }
+    It 'gives a computer one placeholder' { Hide 'on LAB-PC01 and lab-pc01.x' @() 'LAB-PC01' | Should -Be 'on <HOST-1> and <HOST-1>.x' }
+    It 'is stable: a second pass changes nothing' {
+        $once = Hide "user=max, CN=Max Muster, O=Muster GmbH, 192.168.1.2 https://a.example.net/x?y=z"
+        Hide $once | Should -Be $once
+    }
+    It 'counts what it masked and takes an empty text' {
+        $a = New-PCWatchAnonymizer
+        ConvertTo-PCWatchAnonymousText -Anonymizer $a -Text '' | Should -Be ''
+        $null = ConvertTo-PCWatchAnonymousText -Anonymizer $a -Text '192.168.1.2 192.168.1.2'
+        $a.Counts['IP'] | Should -Be 2
+        $a.Map.Count | Should -Be 1
+    }
+}

@@ -28,6 +28,8 @@ ships with Windows.
 - [Installer](#installer)
 - [Functions](#functions)
 - [Tests](#tests)
+- [Findings and collectors](#findings-and-collectors)
+- [Anonymising text](#anonymising-text)
 
 ## How a script uses it
 
@@ -221,6 +223,7 @@ scheduled task is registered or changed; old files and the old task stay as they
 | `ConvertTo-PCWatchArgumentString` | Command line for the scheduled task. |
 | `Assert-PCWatchStateType` | Throws when an enum lacks required member names. |
 | `Test-PCWatchWindows`, `Test-PCWatchAdmin`, `Write-PCWatchEvent`, `Send-PCWatchNotification` | System access. |
+| `New-PCWatchAnonymizer`, `ConvertTo-PCWatchAnonymousText` | Personal data in a text -> placeholders, see [below](#anonymising-text). |
 
 `Get-Help <function> -Full` shows the details after `Import-Module`.
 
@@ -269,3 +272,23 @@ that calls them from the script's own scope (PCWatch.Core cannot see a script's 
 `Import-PCWatchCollectorFile` and `Import-PCWatchCollectors` load collectors from `.ps1` files that
 output hashtables with `Name`, `Reader`, `Analyser` (and optional `Details`, `When`). They run with the
 rights of the script: load only files that ship with the library.
+
+## Anonymising text
+
+For logs of other programs that are shown, written or passed on:
+
+```powershell
+$a = New-PCWatchAnonymizer -Names 'Mara Muster' -Hosts $env:COMPUTERNAME -KeepHosts '(?:^|\.)example\.org$'
+$safe = ConvertTo-PCWatchAnonymousText -Anonymizer $a -Text $log
+$a.Counts      # how many places per kind: NAME, HOST, IP, MAIL, NUMBER, ID, DN, FILE, SECRET, BLOB, QUERY, TEXT
+```
+
+The same value always gets the same placeholder (`<NAME-1>`); secrets, keys, link parameters and XML
+values get none with a number. Account names found in the text (`C:\Users\...`, `user=...`) are
+masked everywhere, known names also without umlauts, URL-encoded and with a broken encoding.
+`-KeepHosts` and `-KeepNumbers` are regular expressions for what stays readable.
+
+The result is run through all rules again until nothing is found. If that does not settle within
+four passes the function throws, so catch it and write nothing. When in doubt a rule masks too
+much. It still cannot recognise an unknown name in the middle of a sentence: say so to the user.
+The anonymiser object holds the original values in memory; never write it anywhere.
