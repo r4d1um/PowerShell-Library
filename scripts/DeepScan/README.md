@@ -61,6 +61,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 | Hardware errors | memory test failures and WHEA hardware errors (memory, processor, bus) |
 | Printing and backup | print spooler stopped, jobs stuck for over a day, Windows Backup failures; the log shows whether File History runs |
 | Disk temperature | drives above 55 C (hard disk) or 70 C (SSD) |
+| Smart cards | a card or USB token that is plugged in but that Windows knows no driver for (for the ELSTER stick with the solution), the smart card service stopped although a reader is connected. The log lists the readers. "Not applicable" without a reader. |
 | Router | the router's own internet link status, last connection error and online time, asked by UPnP without a login (FRITZ!Box and others). "Not applicable" when the router has UPnP off. Not with `-NoNetwork`. |
 | Net quality | 20 pings each to the router and to the internet (packet loss, latency) and the answer time of up to 3 DNS servers; tells a bad link at home from a fault behind the router. About 10 seconds. Not with `-Quick` or `-NoNetwork`. |
 | Net setup | per adapter: connection, self-assigned 169.254 address, DHCP on/off, expired lease, default gateway, DNS servers (none, dead, set by hand), weak Wi-Fi signal, DHCP client warnings and errors |
@@ -72,8 +73,12 @@ has `Schema` 1; the ids let two runs be compared. A module that cannot run (no
 administrator rights, log switched off, no such hardware) is listed under "Not checked" and
 never counted as healthy. A value Windows does not report is silent, not a finding.
 
+The smart card module asks Windows only for the state of the readers and the type of the card. It never
+opens the card, so it needs no PIN and cannot lock a stick. A card with software of its own, or one of the
+PIV and GIDS types Windows supports without an entry for each card, can work although it is reported: then ignore the hint.
+
 The log `DeepScan-<date>-<time>-<id>.log` is in `%LOCALAPPDATA%\DeepScan`, a new file per run. It
-holds counts, device, service and program names and times; no user names, addresses or
+holds counts, device, card reader, service and program names and times; no user names, addresses or
 paths. Look at it before sending it to someone.
 
 The support end dates of the Windows builds are a table in the script (`$script:BuildSupport`,

@@ -31,6 +31,8 @@
       Processes and ports  programs started from Temp, largest users, listening ports
       Power plan, Certificates
       Clock, Proxy and hosts, Defender scan, Hardware errors, Printing and backup, Disk temperature
+      Smart cards      a card or USB token that Windows knows no driver for (reads the reader state only,
+                       never the card), smart card service stopped although a reader is there
       Router (UPnP)    the router's own internet link status and online time (no login)
       Net quality      packet loss and latency to the router and the internet, DNS answer times
       Age        Windows build past its support end, old BIOS, old graphics/network drivers, unsigned drivers
@@ -73,7 +75,7 @@ param(
     [ValidateRange(1,90)][int]$Days = 14,
     [string]$ReportDir, [switch]$Quick, [switch]$NoNetwork, [switch]$Json, [switch]$PreflightOnly, [switch]$NoRollback, [switch]$NoOpen
 )
-$script:Version = '1.6.0'
+$script:Version = '1.7.0'
 Set-StrictMode -Version Latest
 Import-Module (Join-Path $PSScriptRoot '../../modules/PCWatch.Core/PCWatch.Core.psd1') -ErrorAction Stop
 
@@ -684,6 +686,102 @@ function Read-ScanDiskTemps ($Ctx) {
     } catch { return $null }
 }
 
+# The smart card API (winscard.dll). It lists the readers and their state and asks Windows which cards it
+# knows by that type (ATR). SCardConnect is never called: it would open the card, and a stick without a
+# driver hangs exactly there. No PIN is involved.
+$script:CardApiSource = @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+public class ScanCardReader { public string Name; public bool CardPresent; public string LookupRc; public int KnownCards; }
+public class ScanCardResult { public string EstablishRc; public string ListReadersRc; public List<ScanCardReader> Readers = new List<ScanCardReader>(); }
+public static class ScanCardApi {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct READERSTATE {
+        [MarshalAs(UnmanagedType.LPWStr)] public string Reader; public IntPtr User; public uint Current; public uint Event; public uint AtrLen;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 36)] public byte[] Atr;
+    }
+    [DllImport("winscard.dll")] static extern int SCardEstablishContext(uint scope, IntPtr r1, IntPtr r2, out IntPtr ctx);
+    [DllImport("winscard.dll")] static extern int SCardReleaseContext(IntPtr ctx);
+    [DllImport("winscard.dll", CharSet = CharSet.Unicode)] static extern int SCardListReadersW(IntPtr ctx, string groups, char[] readers, ref uint len);
+    [DllImport("winscard.dll", CharSet = CharSet.Unicode)] static extern int SCardGetStatusChangeW(IntPtr ctx, uint timeout, [In, Out] READERSTATE[] states, uint count);
+    [DllImport("winscard.dll", CharSet = CharSet.Unicode)] static extern int SCardListCardsW(IntPtr ctx, byte[] atr, IntPtr guids, uint guidCount, char[] cards, ref uint len);
+    static string Hex(int rc) { return "0x" + rc.ToString("X8"); }
+    static string[] Split(char[] c, uint len) { return new string(c, 0, (int)len).Split(new char[] { '\0' }, StringSplitOptions.RemoveEmptyEntries); }
+    // How many card types of the Windows database match this ATR. A context of zero works too (database only).
+    public static string Lookup(IntPtr ctx, byte[] cardAtr, out int known) {
+        known = 0;
+        byte[] atr = new byte[36]; Array.Copy(cardAtr, atr, Math.Min(cardAtr.Length, 36));
+        uint len = 0;
+        int rc = SCardListCardsW(ctx, atr, IntPtr.Zero, 0, null, ref len);
+        if (rc == 0 && len > 0) { char[] buf = new char[len]; rc = SCardListCardsW(ctx, atr, IntPtr.Zero, 0, buf, ref len); if (rc == 0) known = Split(buf, len).Length; }
+        return Hex(rc);
+    }
+    public static ScanCardResult Read() {
+        ScanCardResult res = new ScanCardResult(); IntPtr ctx; res.ListReadersRc = "";
+        int rc = SCardEstablishContext(2, IntPtr.Zero, IntPtr.Zero, out ctx);
+        res.EstablishRc = Hex(rc);
+        if (rc != 0) return res;
+        try {
+            uint len = 0; char[] buf = null;
+            rc = SCardListReadersW(ctx, null, null, ref len);
+            if (rc == 0) { buf = new char[len]; rc = SCardListReadersW(ctx, null, buf, ref len); }
+            res.ListReadersRc = Hex(rc);
+            if (rc != 0) return res;
+            foreach (string name in Split(buf, len)) {
+                ScanCardReader r = new ScanCardReader(); r.Name = name; r.LookupRc = "";
+                READERSTATE[] st = new READERSTATE[1]; st[0].Reader = name; st[0].Atr = new byte[36];
+                if (SCardGetStatusChangeW(ctx, 0, st, 1) == 0) {
+                    r.CardPresent = (st[0].Event & 0x20) != 0;
+                    int n = (int)Math.Min(st[0].AtrLen, 36u);
+                    if (r.CardPresent && n > 0) { byte[] atr = new byte[n]; Array.Copy(st[0].Atr, atr, n); int known; r.LookupRc = Lookup(ctx, atr, out known); r.KnownCards = known; }
+                }
+                res.Readers.Add(r);
+            }
+        } finally { SCardReleaseContext(ctx); }
+        return res;
+    }
+}
+'@
+
+function Get-ScanCardApi ([int]$TimeoutSeconds = 30) {
+    # In a process of its own with a time limit: a hanging smart card service must not hang DeepScan.
+    $job = Start-Job -ArgumentList $script:CardApiSource -ScriptBlock { param($Source) Add-Type -TypeDefinition $Source; [ScanCardApi]::Read() | ConvertTo-Json -Depth 4 -Compress }
+    try {
+        if (!(Wait-Job -Job $job -Timeout $TimeoutSeconds)) { return $null }
+        return ((Receive-Job -Job $job -ErrorAction Stop) -join '' | ConvertFrom-Json)
+    } catch { return $null } finally { Remove-Job -Job $job -Force -ErrorAction SilentlyContinue }
+}
+
+function Test-ScanCardReaderDevice {
+    return @(Get-CimInstance Win32_PnPEntity -Filter "PNPClass='SmartCardReader'" -ErrorAction Stop).Count -gt 0
+}
+
+function Test-ScanCardServiceRunning {
+    return @(Get-CimInstance Win32_Service -Filter "Name='SCardSvr' AND State='Running'" -ErrorAction Stop).Count -gt 0
+}
+
+function Read-ScanSmartCards ($Ctx) {
+    $api = Get-ScanCardApi
+    if (!$api) { return $null }
+    $none = [pscustomobject]@{ NotApplicable = $true }
+    if ($api.EstablishRc -in '0x8010001D', '0x8010001E') {     # no service, service stopped
+        # Windows starts the service with the first reader, so without one this is normal. In a remote
+        # session the API can say the same although the service runs: then nothing is known.
+        if (!(Test-ScanCardReaderDevice)) { return $none }
+        if (Test-ScanCardServiceRunning) { return $null }
+        return [pscustomobject]@{ ServiceDown = $true; Readers = @() }
+    }
+    if ($api.ListReadersRc -eq '0x8010002E') { return $none }  # no readers available
+    if ($api.EstablishRc -ne '0x00000000' -or $api.ListReadersRc -ne '0x00000000') { return $null }
+    $readers = @(@($api.Readers) | Where-Object { $_ } | ForEach-Object {
+        # Reader names of some makers hold a serial number.
+        [pscustomobject]@{ Name = ([string]$_.Name -replace '(?i)\b(?=[0-9a-f]*\d)[0-9a-f]{6,}\b', '<number>'); CardPresent = [bool]$_.CardPresent
+            Known = $(if ($_.CardPresent -and $_.LookupRc -eq '0x00000000') { [int]$_.KnownCards -gt 0 } else { $null }) } })
+    if (!$readers.Count) { return $none }
+    return [pscustomobject]@{ ServiceDown = $false; Readers = $readers }
+}
+
 function Test-ScanDnsServer ([string]$Server) {
     try { $null = Resolve-DnsName -Name $script:ProbeHost -Server $Server -DnsOnly -QuickTimeout -ErrorAction Stop; return $true } catch { return $false }
 }
@@ -1152,6 +1250,35 @@ function Get-ScanDiskTempFindings ($Raw, $Ctx) {
     return @(New-ScanFinding 'Disk temperature' 'HINT' ('{0} drive(s) run hot: {1}.' -f $hot.Count, ((@($hot | ForEach-Object { '{0} ({1} C)' -f $_.Name, $_.Celsius })) -join ', ')) @('Check airflow and dust; a hot SSD throttles, a hot hard disk wears out sooner.'))
 }
 
+function Get-ScanSmartCardFindings ($Raw, $Ctx) {
+    # Fixed ids: the title may hold a reader's name. HINT, not PROBLEM: a card with software of its own
+    # can work although Windows does not know it. Known = $null (could not be looked up) is no finding.
+    if ($Raw.ServiceDown) {
+        return @(New-PCWatchFinding -Category 'Smart cards' -Level 'HINT' -Id 'smart-cards.service' -Title 'The Windows smart card service is not running although a card reader is connected.' `
+            -Actions @('services.msc: open "Smart Card", set the startup type to Automatic and start it.'))
+    }
+    $unknown = @($Raw.Readers | Where-Object { $_.CardPresent -and $_.Known -eq $false })
+    $elster = @($unknown | Where-Object { $_.Name -match 'StarSign' })
+    $other = @($unknown | Where-Object { $_.Name -notmatch 'StarSign' })
+    $out = @()
+    if ($elster.Count) {
+        $out += New-PCWatchFinding -Category 'Smart cards' -Level 'HINT' -Id 'smart-cards.elster-unregistered' -Title 'The ELSTER security stick (StarSign) is plugged in, but Windows knows no driver for it. The login to Mein ELSTER can hang.' `
+            -Actions @('Quit the ElsterAuthenticator.', 'Download "Konfigurationswerte" for the StarSign Crypto USB Token S from https://www.sicherheitsstick.de/technik.html, unpack it and run the program in it.', 'Restart Windows, then log in again.')
+    }
+    if ($other.Count) {
+        $out += New-PCWatchFinding -Category 'Smart cards' -Level 'HINT' -Id 'smart-cards.unregistered' -Title ('Windows knows no driver for the card in: {0}.' -f ((@($other | ForEach-Object { $_.Name })) -join ', ')) `
+            -Actions @('If the card does not work: install the driver or software of its maker. If it works, ignore this.')
+    }
+    return $out
+}
+
+function Get-ScanSmartCardDetails ($Raw, $Ctx) {
+    # No ATR and no serial numbers.
+    if ($Raw.ServiceDown) { return @('Smart card service: not running, so the readers could not be asked.') }
+    return @($Raw.Readers | ForEach-Object {
+        '{0}: {1}' -f $_.Name, $(if (!$_.CardPresent) { 'no card' } elseif ($null -eq $_.Known) { 'card present, not clear whether Windows knows it' } elseif ($_.Known) { 'card present, known to Windows' } else { 'card present, NOT known to Windows' }) })
+}
+
 function Get-ScanNetSetupFindings ($Raw, $Ctx) {
     $out = [Collections.Generic.List[object]]::new()
     $adapters = @($Raw.Adapters)
@@ -1248,6 +1375,7 @@ function Get-ScanModules ($Ctx) {
         @{ Name = 'Hardware errors';      Reader = 'Read-ScanHwErrors';  Analyser = 'Get-ScanHwErrorFindings' }
         @{ Name = 'Printing and backup';  Reader = 'Read-ScanPrintBackup'; Analyser = 'Get-ScanPrintBackupFindings'; Details = 'Get-ScanPrintBackupDetails' }
         @{ Name = 'Disk temperature';     Reader = 'Read-ScanDiskTemps'; Analyser = 'Get-ScanDiskTempFindings' }
+        @{ Name = 'Smart cards';          Reader = 'Read-ScanSmartCards'; Analyser = 'Get-ScanSmartCardFindings'; Details = 'Get-ScanSmartCardDetails' }
     )
     if (!$Ctx.NoNetwork) { $m += @{ Name = 'Router (UPnP)'; Reader = 'Read-ScanRouter'; Analyser = 'Get-ScanRouterFindings'; Details = 'Get-ScanRouterDetails' }
                            if (!$Ctx.Quick) { $m += @{ Name = 'Network quality'; Reader = 'Read-ScanNetQuality'; Analyser = 'Get-ScanNetQualityFindings' } }

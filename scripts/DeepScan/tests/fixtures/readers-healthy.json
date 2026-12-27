@@ -1,0 +1,8 @@
+[
+  {"Name": "Virtual Smart Card Reader 0", "CardPresent": true, "Known": true},
+  {"Name": "Virtual Smart Card Minidriver 0", "CardPresent": false, "Known": null},
+  {"Name": "Virtual Smart Card Replicator 0", "CardPresent": false, "Known": null},
+  {"Name": "Virtual Smart Card Replicator 1", "CardPresent": false, "Known": null},
+  {"Name": "Giesecke & Devrient GmbH StarSign CUT S 0", "CardPresent": true, "Known": true},
+  {"Name": "Sample Smart Token 1", "CardPresent": true, "Known": true}
+]

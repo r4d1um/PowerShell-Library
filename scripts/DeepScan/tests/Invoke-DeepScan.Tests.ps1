@@ -373,6 +373,102 @@ Describe 'DeepScan clock, proxy, hardware, backup, temperatures' {
     }
 }
 
+Describe 'DeepScan smart cards' {
+    BeforeAll {
+        $script:CardList = @(Get-Content -LiteralPath (Join-Path $PSScriptRoot 'fixtures/readers-healthy.json') -Raw | ConvertFrom-Json | ForEach-Object { $_ })
+        function New-Cards ($Readers, $Down = $false) { [pscustomobject]@{ ServiceDown = $Down; Readers = @($Readers) } }
+        function New-Reader ($Name, $Present = $true, $Known = $null) { [pscustomobject]@{ Name = $Name; CardPresent = $Present; Known = $Known } }
+        function New-Api ($Readers = @(), $Establish = '0x00000000', $List = '0x00000000') { [pscustomobject]@{ EstablishRc = $Establish; ListReadersRc = $List; Readers = @($Readers) } }
+        function New-ApiReader ($Name, $Present, $Rc, $Cards) { [pscustomobject]@{ Name = $Name; CardPresent = $Present; LookupRc = $Rc; KnownCards = $Cards } }
+        $script:OnlyCards = @(@{ Name = 'Smart cards'; Reader = 'Read-ScanSmartCards'; Analyser = 'Get-ScanSmartCardFindings'; Details = 'Get-ScanSmartCardDetails' })
+    }
+    It 'a healthy PC with several readers is quiet, an unclear card too' {
+        $CardList.Count | Should -Be 6
+        @(Get-ScanSmartCardFindings (New-Cards $CardList) $Ctx).Count | Should -Be 0
+        @(Get-ScanSmartCardFindings (New-Cards (New-Reader 'Reader 0')) $Ctx).Count | Should -Be 0
+    }
+    It 'names the solution for an unknown ELSTER stick, once, next to other known cards' {
+        $list = @($CardList | ForEach-Object { New-Reader $_.Name $_.CardPresent $(if ($_.Name -match 'StarSign') { $false } else { $_.Known }) })
+        $f = @(Get-ScanSmartCardFindings (New-Cards $list) $Ctx)
+        $f.Count | Should -Be 1
+        $f[0].Level | Should -Be 'HINT'
+        $f[0].Id | Should -Be 'smart-cards.elster-unregistered'
+        ($f[0].Actions -join ' ') | Should -Match 'sicherheitsstick\.de'
+    }
+    It 'reports another unknown card without the ELSTER text, with an id that does not depend on the name' {
+        $a = @(Get-ScanSmartCardFindings (New-Cards (New-Reader 'Reader A' $true $false)) $Ctx)
+        $b = @(Get-ScanSmartCardFindings (New-Cards (New-Reader 'Reader B' $true $false)) $Ctx)
+        $a.Count | Should -Be 1
+        ($a[0].Title + $a[0].Actions) | Should -Not -Match 'ELSTER|sicherheitsstick'
+        $a[0].Id | Should -Be $b[0].Id
+    }
+    It 'reports a stopped service' { (Get-ScanSmartCardFindings (New-Cards @() $true) $Ctx)[0].Id | Should -Be 'smart-cards.service' }
+    It 'lists every reader in the log' {
+        $d = @(Get-ScanSmartCardDetails (New-Cards @((New-Reader 'R1' $false), (New-Reader 'R2'), (New-Reader 'R3' $true $true), (New-Reader 'R4' $true $false))) $Ctx)
+        $d | Should -Be @('R1: no card', 'R2: card present, not clear whether Windows knows it', 'R3: card present, known to Windows', 'R4: card present, NOT known to Windows')
+    }
+    It 'turns the answer of the API into readers and masks serial numbers' {
+        Mock Get-ScanCardApi { New-Api @((New-ApiReader 'R (0512345678) 0' $true '0x00000000' 0), (New-ApiReader 'S 1' $true '0x00000000' 1), (New-ApiReader 'T' $false '' 0), (New-ApiReader 'U' $true '0x80100001' 0)) }
+        $r = Read-ScanSmartCards $Ctx
+        $r.ServiceDown | Should -BeFalse
+        $r.Readers[0].Name | Should -Be 'R (<number>) 0'
+        $r.Readers[0].Known | Should -BeFalse
+        $r.Readers[1].Known | Should -BeTrue
+        $r.Readers[2].Known | Should -BeNullOrEmpty
+        $null -eq $r.Readers[3].Known | Should -BeTrue
+    }
+    It 'without a reader the module does not apply (<Case>)' -ForEach @(
+        @{ Case = 'API says so'; Establish = '0x00000000'; List = '0x8010002E' }, @{ Case = 'service not started'; Establish = '0x8010001D'; List = '' }
+    ) {
+        Mock Get-ScanModules { $script:OnlyCards }
+        Mock Get-ScanCardApi { New-Api @() $Establish $List }
+        Mock Test-ScanCardReaderDevice { $false }
+        $r = Invoke-ScanModules $Ctx
+        $r.NotApplicable | Should -Be @('Smart cards')
+        $r.NotChecked.Count | Should -Be 0
+    }
+    It 'service stopped with a reader is a finding, a running service that does not answer is not checked' {
+        Mock Get-ScanModules { $script:OnlyCards }
+        Mock Get-ScanCardApi { New-Api @() '0x8010001D' '' }
+        Mock Test-ScanCardReaderDevice { $true }
+        Mock Test-ScanCardServiceRunning { $false }
+        (Invoke-ScanModules $Ctx).Findings.Count | Should -Be 1
+        Mock Test-ScanCardServiceRunning { $true }
+        (Invoke-ScanModules $Ctx).NotChecked | Should -Be @('Smart cards')
+    }
+    It 'an API that cannot be used is not checked' {
+        Mock Get-ScanModules { $script:OnlyCards }
+        Mock Get-ScanCardApi { $null }
+        (Invoke-ScanModules $Ctx).NotChecked | Should -Be @('Smart cards')
+    }
+    It 'is part of every plan, also -Quick and -NoNetwork' { @(Get-ScanModules $Ctx | ForEach-Object { $_.Name }) | Should -Contain 'Smart cards' }
+    It 'never opens a card' { $script:CardApiSource | Should -Not -Match 'SCardConnect|SCardTransmit|SCardStatus' }
+}
+
+Describe 'DeepScan smart cards on the real Windows (read-only)' -Skip:($env:OS -ne 'Windows_NT') {
+    It 'gets an answer from the API and a usable result' {
+        $api = Get-ScanCardApi
+        $api | Should -Not -BeNullOrEmpty
+        $api.EstablishRc | Should -Match '^0x[0-9A-F]{8}$'
+        Write-Host ('  API: {0} / {1}' -f $api.EstablishRc, $api.ListReadersRc)
+        { Read-ScanSmartCards $Ctx } | Should -Not -Throw
+    }
+    It 'Windows answers "success, no card" for a card type it does not know' {
+        Add-Type -TypeDefinition $script:CardApiSource
+        $n = -1
+        [ScanCardApi]::Lookup([IntPtr]::Zero, [byte[]](0x3B, 0x02, 0x12, 0x34), [ref]$n) | Should -Be '0x00000000'
+        $n | Should -Be 0
+    }
+    It 'Windows finds a card type of its own database' {
+        $k = @(Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Cryptography\Calais\SmartCards' -ErrorAction SilentlyContinue | Where-Object { $_.GetValue('ATR') })
+        if (!$k.Count) { Set-ItResult -Skipped -Because 'this Windows has no entry with an ATR'; return }
+        Add-Type -TypeDefinition $script:CardApiSource
+        $n = 0
+        [ScanCardApi]::Lookup([IntPtr]::Zero, [byte[]]$k[0].GetValue('ATR'), [ref]$n) | Should -Be '0x00000000'
+        $n | Should -BeGreaterThan 0
+    }
+}
+
 Describe 'DeepScan network details' {
     BeforeAll {
         $script:NetRaw = [pscustomobject]@{
