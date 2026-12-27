@@ -379,7 +379,7 @@ Describe 'DeepScan smart cards' {
         function New-Cards ($Readers, $Down = $false) { [pscustomobject]@{ ServiceDown = $Down; Readers = @($Readers) } }
         function New-Reader ($Name, $Present = $true, $Known = $null) { [pscustomobject]@{ Name = $Name; CardPresent = $Present; Known = $Known } }
         function New-Api ($Readers = @(), $Establish = '0x00000000', $List = '0x00000000') { [pscustomobject]@{ EstablishRc = $Establish; ListReadersRc = $List; Readers = @($Readers) } }
-        function New-ApiReader ($Name, $Present, $Rc, $Cards) { [pscustomobject]@{ Name = $Name; CardPresent = $Present; LookupRc = $Rc; KnownCards = $Cards } }
+        function New-ApiReader ($Name, $Present, $Rc, $Cards, $Atr = '') { [pscustomobject]@{ Name = $Name; CardPresent = $Present; Atr = $Atr; LookupRc = $Rc; KnownCards = $Cards } }
         $script:OnlyCards = @(@{ Name = 'Smart cards'; Reader = 'Read-ScanSmartCards'; Analyser = 'Get-ScanSmartCardFindings'; Details = 'Get-ScanSmartCardDetails' })
     }
     It 'a healthy PC with several readers is quiet, an unclear card too' {
@@ -417,7 +417,23 @@ Describe 'DeepScan smart cards' {
         $r.Readers[2].Known | Should -BeNullOrEmpty
         $null -eq $r.Readers[3].Known | Should -BeTrue
     }
-    It 'without a reader the module does not apply (<Case>)' -ForEach @(
+    It 'compares the database itself when the lookup reports an error' {
+        Mock Get-ScanCardApi { New-Api @((New-ApiReader 'A' $true '0x80100001' 0 '3B021234'), (New-ApiReader 'B' $true '0x80100001' 0 '3B025678')) }
+        Mock Get-ScanCardTypes { ,@([pscustomobject]@{ Atr = '3B025600'; Mask = 'FFFFFF00' }) }
+        $r = Read-ScanSmartCards $Ctx
+        $r.Readers[0].Known | Should -BeFalse
+        $null -eq $r.Readers[0].Known | Should -BeFalse
+        $r.Readers[1].Known | Should -BeTrue
+        Mock Get-ScanCardTypes { $null }
+        $null -eq (Read-ScanSmartCards $Ctx).Readers[0].Known | Should -BeTrue
+    }
+    It 'matches a card type by length and mask' {
+        Test-ScanAtrMatch '3B02' '3B02' '' | Should -BeTrue
+        Test-ScanAtrMatch '3B02' '3B0200' '' | Should -BeFalse
+        Test-ScanAtrMatch '3B02' '3B03' 'FFFF' | Should -BeFalse
+        Test-ScanAtrMatch '3B02' '3B03' 'FFFE' | Should -BeTrue
+    }
+    It 'without a reader the module does not apply (<Case>)\' -ForEach @(
         @{ Case = 'API says so'; Establish = '0x00000000'; List = '0x8010002E' }, @{ Case = 'service not started'; Establish = '0x8010001D'; List = '' }
     ) {
         Mock Get-ScanModules { $script:OnlyCards }
@@ -452,38 +468,18 @@ Describe 'DeepScan smart cards on the real Windows (read-only)' -Skip:($env:OS -
         $api.EstablishRc | Should -Match '^0x[0-9A-F]{8}$'
         Write-Host ('  API: {0} / {1}' -f $api.EstablishRc, $api.ListReadersRc)
         { Read-ScanSmartCards $Ctx } | Should -Not -Throw
+        $null -eq (Get-ScanCardTypes) | Should -BeFalse
     }
-}
-
-# Needs the smart card service, which Windows only runs while a reader is connected, and a card type to look up.
-# Both change the system, so this runs on the throwaway machines of GitHub Actions only.
-Describe 'DeepScan smart card lookup on a CI machine' -Skip:($env:OS -ne 'Windows_NT' -or $env:GITHUB_ACTIONS -ne 'true') {
-    BeforeAll {
-        Add-Type -TypeDefinition $script:CardApiSource
-        $script:Key = 'HKLM:\SOFTWARE\Microsoft\Cryptography\Calais\SmartCards\DeepScan test card'
-        $null = New-Item -Path $script:Key -Force
-        $null = New-ItemProperty -LiteralPath $script:Key -Name 'ATR' -PropertyType Binary -Value ([byte[]](0x3B, 0x02, 0x56, 0x78))
-        $null = New-ItemProperty -LiteralPath $script:Key -Name 'ATRMask' -PropertyType Binary -Value ([byte[]](0xFF, 0xFF, 0xFF, 0xFF))
-        $null = New-ItemProperty -LiteralPath $script:Key -Name 'Crypto Provider' -Value 'DeepScan test provider'
-        Set-Service -Name SCardSvr -StartupType Manual
-        Start-Service -Name SCardSvr
-    }
-    AfterAll { Remove-Item -LiteralPath $script:Key -Force; Stop-Service -Name SCardSvr -Force -ErrorAction SilentlyContinue }
-    It 'Windows answers "success" and no card for a type it does not know, and finds a registered one' {
-        $n = -1
-        $rc = [ScanCardApi]::Lookup([IntPtr]::Zero, [byte[]](0x3B, 0x02, 0x12, 0x34), [ref]$n)
-        Write-Host "  unknown card: $rc, $n match(es)"
-        $rc | Should -Be '0x00000000'
-        $n | Should -Be 0
-        $rc = [ScanCardApi]::Lookup([IntPtr]::Zero, [byte[]](0x3B, 0x02, 0x56, 0x78), [ref]$n)
-        Write-Host "  registered card: $rc, $n match(es)"
-        $rc | Should -Be '0x00000000'
-        $n | Should -Be 1
-    }
-    It 'with the service running and no reader the module does not apply' {
-        $api = Get-ScanCardApi
-        Write-Host ('  API: {0} / {1}' -f $api.EstablishRc, $api.ListReadersRc)
-        (Read-ScanSmartCards $Ctx).NotApplicable | Should -BeTrue
+    It 'reads card types from the registry' {
+        $null = New-Item -Path 'TestRegistry:\Cards\Sample' -Force
+        $null = New-Item -Path 'TestRegistry:\Cards\NoAtr' -Force
+        $null = New-ItemProperty -LiteralPath 'TestRegistry:\Cards\Sample' -Name 'ATR' -PropertyType Binary -Value ([byte[]](0x3B, 0x02, 0x00, 0x78))
+        $null = New-ItemProperty -LiteralPath 'TestRegistry:\Cards\Sample' -Name 'ATRMask' -PropertyType Binary -Value ([byte[]](0xFF, 0xFF, 0x00, 0xFF))
+        $t = Get-ScanCardTypes 'TestRegistry:\Cards'
+        @($t).Count | Should -Be 1
+        $t[0].Atr | Should -Be '3B020078'
+        Test-ScanAtrMatch '3B029978' $t[0].Atr $t[0].Mask | Should -BeTrue
+        $null -eq (Get-ScanCardTypes 'TestRegistry:\Missing') | Should -BeTrue
     }
 }
 

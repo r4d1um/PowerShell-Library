@@ -693,7 +693,7 @@ $script:CardApiSource = @'
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
-public class ScanCardReader { public string Name; public bool CardPresent; public string LookupRc; public int KnownCards; }
+public class ScanCardReader { public string Name; public bool CardPresent; public string Atr; public string LookupRc; public int KnownCards; }
 public class ScanCardResult { public string EstablishRc; public string ListReadersRc; public List<ScanCardReader> Readers = new List<ScanCardReader>(); }
 public static class ScanCardApi {
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -708,8 +708,8 @@ public static class ScanCardApi {
     [DllImport("winscard.dll", CharSet = CharSet.Unicode)] static extern int SCardListCardsW(IntPtr ctx, byte[] atr, IntPtr guids, uint guidCount, char[] cards, ref uint len);
     static string Hex(int rc) { return "0x" + rc.ToString("X8"); }
     static string[] Split(char[] c, uint len) { return new string(c, 0, (int)len).Split(new char[] { '\0' }, StringSplitOptions.RemoveEmptyEntries); }
-    // How many card types of the Windows database match this ATR. A context of zero works too (database only).
-    public static string Lookup(IntPtr ctx, byte[] cardAtr, out int known) {
+    // How many card types of the Windows database match this ATR.
+    static string Lookup(IntPtr ctx, byte[] cardAtr, out int known) {
         known = 0;
         byte[] atr = new byte[36]; Array.Copy(cardAtr, atr, Math.Min(cardAtr.Length, 36));
         uint len = 0;
@@ -729,12 +729,12 @@ public static class ScanCardApi {
             res.ListReadersRc = Hex(rc);
             if (rc != 0) return res;
             foreach (string name in Split(buf, len)) {
-                ScanCardReader r = new ScanCardReader(); r.Name = name; r.LookupRc = "";
+                ScanCardReader r = new ScanCardReader(); r.Name = name; r.Atr = ""; r.LookupRc = "";
                 READERSTATE[] st = new READERSTATE[1]; st[0].Reader = name; st[0].Atr = new byte[36];
                 if (SCardGetStatusChangeW(ctx, 0, st, 1) == 0) {
                     r.CardPresent = (st[0].Event & 0x20) != 0;
                     int n = (int)Math.Min(st[0].AtrLen, 36u);
-                    if (r.CardPresent && n > 0) { byte[] atr = new byte[n]; Array.Copy(st[0].Atr, atr, n); int known; r.LookupRc = Lookup(ctx, atr, out known); r.KnownCards = known; }
+                    if (r.CardPresent && n > 0) { byte[] atr = new byte[n]; Array.Copy(st[0].Atr, atr, n); r.Atr = BitConverter.ToString(atr).Replace("-", ""); int known; r.LookupRc = Lookup(ctx, atr, out known); r.KnownCards = known; }
                 }
                 res.Readers.Add(r);
             }
@@ -752,6 +752,36 @@ function Get-ScanCardApi ([int]$TimeoutSeconds = 30) {
         if (!(Wait-Job -Job $job -Timeout $TimeoutSeconds)) { return $null }
         return ((Receive-Job -Job $job -ErrorAction Stop) -join '' | ConvertFrom-Json)
     } catch { return $null } finally { Remove-Job -Job $job -Force -ErrorAction SilentlyContinue }
+}
+
+function Get-ScanCardTypes ([string]$Path = 'HKLM:\SOFTWARE\Microsoft\Cryptography\Calais\SmartCards') {
+    # The database behind the lookup: every card type with its ATR and mask as hex. $null = not readable.
+    $hex = { param($Bytes) (@($Bytes | Where-Object { $null -ne $_ }) | ForEach-Object { '{0:X2}' -f [int]$_ }) -join '' }
+    try {
+        return ,@(Get-ChildItem -LiteralPath $Path -ErrorAction Stop | ForEach-Object {
+            [pscustomobject]@{ Atr = (& $hex $_.GetValue('ATR')); Mask = (& $hex $_.GetValue('ATRMask')) } } | Where-Object { $_.Atr })
+    } catch { return $null }
+}
+
+function Test-ScanCardKnown ($Reader) {
+    # The API's answer counts. When it reports an error instead of an empty list, the database is compared
+    # directly; $null = not clear.
+    if (!$Reader.CardPresent) { return $null }
+    if ($Reader.LookupRc -eq '0x00000000') { return ([int]$Reader.KnownCards -gt 0) }
+    if (!$Reader.Atr) { return $null }
+    $types = Get-ScanCardTypes
+    if ($null -eq $types) { return $null }
+    return (@($types | Where-Object { Test-ScanAtrMatch $Reader.Atr $_.Atr $_.Mask }).Count -gt 0)
+}
+
+function Test-ScanAtrMatch ([string]$Atr, [string]$Pattern, [string]$Mask) {
+    # Windows' rule: same length, and equal in every bit the mask sets (no mask: every bit).
+    if (!$Atr -or $Atr.Length -ne $Pattern.Length) { return $false }
+    for ($i = 0; $i -lt $Atr.Length; $i += 2) {
+        $m = if ($Mask.Length -eq $Atr.Length) { [Convert]::ToInt32($Mask.Substring($i, 2), 16) } else { 255 }
+        if (([Convert]::ToInt32($Atr.Substring($i, 2), 16) -band $m) -ne ([Convert]::ToInt32($Pattern.Substring($i, 2), 16) -band $m)) { return $false }
+    }
+    return $true
 }
 
 function Test-ScanCardReaderDevice {
@@ -778,7 +808,7 @@ function Read-ScanSmartCards ($Ctx) {
     $readers = @(@($api.Readers) | Where-Object { $_ } | ForEach-Object {
         # Reader names of some makers hold a serial number.
         [pscustomobject]@{ Name = ([string]$_.Name -replace '(?i)\b(?=[0-9a-f]*\d)[0-9a-f]{6,}\b', '<number>'); CardPresent = [bool]$_.CardPresent
-            Known = $(if ($_.CardPresent -and $_.LookupRc -eq '0x00000000') { [int]$_.KnownCards -gt 0 } else { $null }) } })
+            Known = (Test-ScanCardKnown $_) } })
     if (!$readers.Count) { return $none }
     return [pscustomobject]@{ ServiceDown = $false; Readers = $readers }
 }
