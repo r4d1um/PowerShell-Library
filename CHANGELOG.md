@@ -6,6 +6,10 @@ a script's version is `$script:Version` at the top of the script, the module's v
 
 ## PowerShell-Library
 
+### 3.4.0 - 2026-12-27
+
+- DeepScan 1.7.0: new module "Smart cards". It reports a card or USB token that Windows knows no driver for, with the solution for the ELSTER stick, and a stopped smart card service.
+
 ### 3.3.0 - 2026-12-27
 
 - New script ElsterAuthDoctor 1.0.0: read-only check whether the ElsterAuthenticator is installed cleanly, with its log anonymised first.
@@ -143,6 +147,10 @@ a script's version is `$script:Version` at the top of the script, the module's v
 - First version: installed exactly once, files, signature, leftovers, autostart, running copy, port 24848, smart card service, Windows version and errors in the program's log with their meaning. The log is anonymised in memory first; without a complete result no log text is written. `-LogOnly` with `-LogPath` anonymises a log from another PC on any system.
 
 ## DeepScan
+
+### 1.7.0 - 2026-12-27
+
+- New module "Smart cards", also with `-Quick` and `-NoNetwork`: hints for a card or USB token that is plugged in but not known to Windows (the ELSTER stick StarSign CUT S with its solution, others in general) and for a stopped smart card service while a reader is connected. The log lists every reader. Only the reader state is read; the card is never opened and no PIN is involved. The smart card API runs in a process of its own with a time limit. A PC without a reader shows "Not applicable".
 
 ### 1.6.0 - 2026-12-20
 
