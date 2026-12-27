@@ -746,7 +746,8 @@ public static class ScanCardApi {
 
 function Get-ScanCardApi ([int]$TimeoutSeconds = 30) {
     # In a process of its own with a time limit: a hanging smart card service must not hang DeepScan.
-    $job = Start-Job -ArgumentList $script:CardApiSource -ScriptBlock { param($Source) Add-Type -TypeDefinition $Source; [ScanCardApi]::Read() | ConvertTo-Json -Depth 4 -Compress }
+    $code = $script:CardApiSource
+    $job = Start-Job -ScriptBlock { Add-Type -TypeDefinition $using:code; [ScanCardApi]::Read() | ConvertTo-Json -Depth 4 -Compress }
     try {
         if (!(Wait-Job -Job $job -Timeout $TimeoutSeconds)) { return $null }
         return ((Receive-Job -Job $job -ErrorAction Stop) -join '' | ConvertFrom-Json)

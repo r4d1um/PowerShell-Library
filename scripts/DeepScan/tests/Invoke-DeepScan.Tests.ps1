@@ -453,19 +453,37 @@ Describe 'DeepScan smart cards on the real Windows (read-only)' -Skip:($env:OS -
         Write-Host ('  API: {0} / {1}' -f $api.EstablishRc, $api.ListReadersRc)
         { Read-ScanSmartCards $Ctx } | Should -Not -Throw
     }
-    It 'Windows answers "success, no card" for a card type it does not know' {
+}
+
+# Needs the smart card service, which Windows only runs while a reader is connected, and a card type to look up.
+# Both change the system, so this runs on the throwaway machines of GitHub Actions only.
+Describe 'DeepScan smart card lookup on a CI machine' -Skip:($env:OS -ne 'Windows_NT' -or $env:GITHUB_ACTIONS -ne 'true') {
+    BeforeAll {
         Add-Type -TypeDefinition $script:CardApiSource
-        $n = -1
-        [ScanCardApi]::Lookup([IntPtr]::Zero, [byte[]](0x3B, 0x02, 0x12, 0x34), [ref]$n) | Should -Be '0x00000000'
-        $n | Should -Be 0
+        $script:Key = 'HKLM:\SOFTWARE\Microsoft\Cryptography\Calais\SmartCards\DeepScan test card'
+        $null = New-Item -Path $script:Key -Force
+        $null = New-ItemProperty -LiteralPath $script:Key -Name 'ATR' -PropertyType Binary -Value ([byte[]](0x3B, 0x02, 0x56, 0x78))
+        $null = New-ItemProperty -LiteralPath $script:Key -Name 'ATRMask' -PropertyType Binary -Value ([byte[]](0xFF, 0xFF, 0xFF, 0xFF))
+        $null = New-ItemProperty -LiteralPath $script:Key -Name 'Crypto Provider' -Value 'DeepScan test provider'
+        Set-Service -Name SCardSvr -StartupType Manual
+        Start-Service -Name SCardSvr
     }
-    It 'Windows finds a card type of its own database' {
-        $k = @(Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Cryptography\Calais\SmartCards' -ErrorAction SilentlyContinue | Where-Object { $_.GetValue('ATR') })
-        if (!$k.Count) { Set-ItResult -Skipped -Because 'this Windows has no entry with an ATR'; return }
-        Add-Type -TypeDefinition $script:CardApiSource
-        $n = 0
-        [ScanCardApi]::Lookup([IntPtr]::Zero, [byte[]]$k[0].GetValue('ATR'), [ref]$n) | Should -Be '0x00000000'
-        $n | Should -BeGreaterThan 0
+    AfterAll { Remove-Item -LiteralPath $script:Key -Force; Stop-Service -Name SCardSvr -Force -ErrorAction SilentlyContinue }
+    It 'Windows answers "success" and no card for a type it does not know, and finds a registered one' {
+        $n = -1
+        $rc = [ScanCardApi]::Lookup([IntPtr]::Zero, [byte[]](0x3B, 0x02, 0x12, 0x34), [ref]$n)
+        Write-Host "  unknown card: $rc, $n match(es)"
+        $rc | Should -Be '0x00000000'
+        $n | Should -Be 0
+        $rc = [ScanCardApi]::Lookup([IntPtr]::Zero, [byte[]](0x3B, 0x02, 0x56, 0x78), [ref]$n)
+        Write-Host "  registered card: $rc, $n match(es)"
+        $rc | Should -Be '0x00000000'
+        $n | Should -Be 1
+    }
+    It 'with the service running and no reader the module does not apply' {
+        $api = Get-ScanCardApi
+        Write-Host ('  API: {0} / {1}' -f $api.EstablishRc, $api.ListReadersRc)
+        (Read-ScanSmartCards $Ctx).NotApplicable | Should -BeTrue
     }
 }
 
